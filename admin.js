@@ -1863,7 +1863,7 @@ function makeRestrictionsInput(val){
   return container;
 }
 
-function makeEffectsInput(val, allowedTypes){
+function makeEffectsInput(val, effectContext){
   const container = document.createElement('div');
   const list = document.createElement('div');
   container.appendChild(list);
@@ -1879,15 +1879,15 @@ function makeEffectsInput(val, allowedTypes){
     const blank = document.createElement('option');
     blank.value = '';
     typeSel.appendChild(blank);
-    let typeOptions = [
-      {id:'storage', name:'Stockage'},
+    const typeOptions = [
+      {id:'storage', name:'Stockage', availableIn:['specialist', 'infrastructure']},
       {id:'production', name:'Production ressource'},
       {id:'building_production', name:'Prod. bâtiment'},
       {id:'infra_production', name:'Mult. infrastructure'},
       {id:'idh', name:'IDH'},
       {id:'instant_production', name:'Prod. instantanée'},
       {id:'variable_workers', name:'Travailleurs variables'},
-      {id:'unlock_page', name:'Débloque page'},
+      {id:'unlock_page', name:'Débloque page', availableIn:['building', 'specialist', 'infrastructure']},
       {id:'spell_success', name:'Réussite de sort'},
       {id:'spell_basic_discount', name:'Réduc. sort basique'},
       {id:'spell_advanced_discount', name:'Réduc. sort avancé'},
@@ -1895,18 +1895,23 @@ function makeEffectsInput(val, allowedTypes){
       {id:'spell_max_per_month', name:'Sorts max/mois'},
       {id:'land_transaction_max_per_month', name:'Transactions terrestres max/mois'},
       {id:'naval_transaction_max_per_month', name:'Transactions navales max/mois'},
-      ...Object.entries(AuctionRules.effectLabels).map(([id, name]) => ({ id, name })),
-      {id:'tag', name:'Tag'},
-      {id:'variable_production', name:'Production ressource variable'},
-      {id:'random_luxury', name:'Ressource de luxe aléatoire'}
+      ...Object.entries(AuctionRules.effectLabels).map(([id, name]) => ({
+        id, name, availableIn: ['building', 'specialist', 'infrastructure']
+      })),
+      {id:'tag', name:'Tag', availableIn:['building', 'infrastructure']},
+      {id:'variable_production', name:'Production ressource variable', availableIn:['spell']},
+      {id:'random_luxury', name:'Ressource de luxe aléatoire', availableIn:['spell']}
     ];
-    if(Array.isArray(allowedTypes)){
-      typeOptions = typeOptions.filter(o=>allowedTypes.includes(o.id));
-    }
     typeOptions.forEach(o=>{
+      const availableIn = o.availableIn || ['infrastructure'];
+      const available = !effectContext || availableIn.includes(effectContext);
+      const isSpellEffect = availableIn.includes('spell');
+      if(type !== o.id && ((effectContext === 'spell' && !isSpellEffect) ||
+        (effectContext && effectContext !== 'spell' && isSpellEffect))) return;
       const op = document.createElement('option');
       op.value = o.id;
       op.textContent = o.name;
+      op.disabled = !available;
       if(o.id === type) op.selected = true;
       typeSel.appendChild(op);
     });
@@ -2444,7 +2449,7 @@ function renderTable(container, rows, opts){
       return container;
     }
     if(field === 'effects'){
-      return makeEffectsInput(val, opts && opts.allowedEffectTypes);
+      return makeEffectsInput(val, opts && opts.effectContext);
     }
     if(field === 'max'){
       let isTag = false, tag = '', per = '';
@@ -4114,9 +4119,7 @@ async function loadBatiments() {
           row.player_type === 'pirate' && row.pirate_site === 'repaire')
           .map(row => ({ id: row.id, name: row.label }))
       },
-      allowedEffectTypes: infrastructureSlot ? undefined
-        : mobileRole ? ['storage', 'unlock_page', ...Object.keys(AuctionRules.effectLabels)]
-          : ['tag', 'unlock_page', ...Object.keys(AuctionRules.effectLabels)],
+      effectContext: infrastructureSlot ? 'infrastructure' : mobileRole ? 'specialist' : 'building',
       deleteConfig: defaultDeleteConfig('la fiche', 'label'),
       allowAdd: !infrastructureSlot || role.id !== 'mercenaire',
       beforeSave(payload) {
@@ -4163,7 +4166,7 @@ async function loadSpells(){
     fields:spellFields,
     labels:spellLabels,
     selects:{ type:[{id:'base',name:'Base'},{id:'advanced',name:'Avancé'}] },
-    allowedEffectTypes:['variable_production','random_luxury'],
+    effectContext:'spell',
     deleteConfig: defaultDeleteConfig('le sort', 'label')
   });
 }
