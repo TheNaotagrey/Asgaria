@@ -20,7 +20,7 @@ jobs:
           node-version: '22'
 
       - name: 📦 Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: 🏗️ Build (if needed)
         run: npm run build || echo "No build script"
@@ -69,8 +69,9 @@ jobs:
             echo "📂 Navigating to app directory..."
             cd /home/wkkgb451/repositories/Asgaria
             
-            echo "📦 Updating dependencies..."
-            npm update
+            echo "📦 Installation des dépendances depuis package-lock.json"
+            # Le npm de CloudLinux prend en charge npm ci si node_modules existe déjà.
+            npm ci
 
             echo "✅ Node version: $(node --version)"
             echo "✅ NPM version: $(npm --version)"
