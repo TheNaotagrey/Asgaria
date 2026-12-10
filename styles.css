@@ -578,6 +578,31 @@ main {
   width: 100%;
   box-sizing: border-box;
 }
+.admin-page .admin-table {
+  white-space: nowrap;
+}
+.admin-page :is(.admin-table, .popup) select {
+  field-sizing: fixed;
+  width: max-content;
+  flex: none;
+}
+.admin-page .admin-table :is(input:not([type]), input[type="text"]),
+.admin-page :is(.admin-table, .popup) input[type="number"] {
+  field-sizing: content;
+  width: auto;
+  flex: 0 0 auto;
+}
+.admin-page :is(.admin-table, .popup) input[type="number"] {
+  min-width: calc(10ch + 1.5em);
+  padding-inline-end: 1.5em;
+}
+.admin-page .admin-table :is(input:not([type]), input[type="text"]) {
+  min-width: 16ch;
+}
+.admin-page .popup {
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+}
 .admin-table button {
   padding: 4px 8px;
   background-color: #1d56a4;
@@ -1223,7 +1248,8 @@ th.multi-col {
 
 .report-compare-table input {
   box-sizing: border-box;
-  width: 105px;
+  field-sizing: content;
+  min-width: 105px;
   padding: 6px 7px;
   border: 1px solid #aebccc;
   border-radius: 5px;
@@ -1612,13 +1638,21 @@ th.multi-col {
 
 #summary #resourceTables {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
   align-items: start;
 }
-#resourceTables .admin-table { table-layout: fixed; overflow-wrap: anywhere; }
-#resourceTables .admin-table tr > :first-child { width: 30%; }
-#resourceTables .admin-table tr > :nth-child(3) { width: 26%; }
-#summary #resourceTables th { font-size: 0.85rem; padding: 8px 6px; overflow-wrap: normal; }
+.gestion-page :is(#resourceTables, #tab-ost) .resource-table-container {
+  min-width: 0;
+  overflow-x: auto;
+}
+.gestion-page .resource-stock-table { white-space: nowrap; }
+.gestion-page .resource-stock-table th { font-size: 0.85rem; padding: 8px 6px; }
+.gestion-page .resource-stock-table .resource-input {
+  field-sizing: content;
+  width: auto;
+  min-width: 7em;
+  max-width: none;
+}
 #summary #pendingTxTable { table-layout: fixed; font-size: 0.85rem; overflow-wrap: anywhere; }
 #summary #pendingTxTable th, #summary #pendingTxTable td { padding: 8px 6px; }
 #popAndTx { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); }
@@ -1694,12 +1728,6 @@ th.multi-col {
 .gestion-page #commercialAndTx h2 { margin-top: 0; }
 .gestion-page #baronyProps > .admin-table { max-width: 850px; }
 .gestion-page #baronyProps > .admin-table tr > :first-child { width: 45%; }
-.gestion-page #ostMilitaryResourcesTable { table-layout: fixed; overflow-wrap: anywhere; }
-.gestion-page #ostMilitaryResourcesTable th { font-size: 0.85rem; padding: 8px 6px; }
-.gestion-page #ostMilitaryResourcesTable tr > :first-child { width: 30%; }
-.gestion-page #ostMilitaryResourcesTable tr > :nth-child(2) { width: 20%; }
-.gestion-page #ostMilitaryResourcesTable tr > :nth-child(3) { width: 26%; }
-.gestion-page .trade-routes, .gestion-page .trade-map { min-width: 0; }
 .gestion-page .infra-built-input,
 .gestion-page .building-built-input,
 .gestion-page .activate-input { min-width: 4em; }
@@ -1951,19 +1979,24 @@ th.multi-col {
 
 /* Commerce tab */
 .trade-section {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  align-items: start;
   gap: 10px;
   padding: 10px;
   box-sizing: border-box;
 }
 
 .trade-map {
-  flex: 2;
   position: relative;
-  aspect-ratio: 4 / 3;
 }
 
-.trade-map img,
+.trade-map img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
 .trade-map canvas {
   position: absolute;
   top: 0;
@@ -1973,8 +2006,22 @@ th.multi-col {
 }
 
 .trade-routes {
-  flex: 1;
-  overflow: auto;
+  overflow-x: auto;
+}
+
+.gestion-page .trade-routes .trade-group-heading th {
+  background: #edf1f6;
+  white-space: nowrap;
+}
+
+.gestion-page .trade-routes .trade-group-naval:not(:first-of-type) .trade-group-heading th {
+  border-top: 2px solid #bbc9da;
+}
+
+@media (max-width: 640px) {
+  .trade-section {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .trade-legend {
@@ -2252,9 +2299,6 @@ th.multi-col {
   .auction-dialog-actions { flex-wrap: wrap; }
   .auction-dialog-actions button { flex: 1; }
 }
-#tableBuildingProps .effect-row, #tableInfraProps .effect-row { flex-wrap: wrap; min-width: 300px; }
-#tableBuildingProps .effect-row select, #tableInfraProps .effect-row select { min-width: 260px; flex-basis: 260px; }
-#tableBuildingProps .effect-row input[data-role="qty"], #tableInfraProps .effect-row input[data-role="qty"] { min-width: 80px; }
 /* Soldes et conversion, dans le style compact des tableaux du Sommaire. */
 .influence-section { grid-column: 1 / -1; min-width: 0; margin-bottom: 16px; border: 1px solid #c9d2e0; border-radius: 6px; background: #fff; }
 .influence-section > summary { padding: 12px 16px; cursor: pointer; font-weight: 600; color: #344155; background: #eef2f8; border-radius: 6px; }

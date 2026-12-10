@@ -85,6 +85,7 @@ async function changeBuildingState({ dbPath, actor, playerId, buildingId, quanti
         }
       });
       if (nextBuilt) buildings[buildingId] = updated;
+      else if (updated.production_choices) buildings[buildingId] = { built: 0, active: 0, production_choices: updated.production_choices };
       else delete buildings[buildingId];
     }
 

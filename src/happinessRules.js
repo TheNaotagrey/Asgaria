@@ -16,7 +16,7 @@
     const thresholds = [0.333, 0.666, 1].map((ratio, index) => Math.max((index + 1) * 200, Math.round(number(population) * ratio / 10) * 10));
     return { value, thresholds, bonus: thresholds.filter(threshold => value > threshold).length };
   }
-  function calculateIDH({ player = {}, inventory = {}, infrastructures, infrastructureProperties = [],
+  function calculateIDH({ player = {}, inventory = {}, buildings, buildingProperties = [], infrastructures, infrastructureProperties = [],
     lord = {}, barony, baronyProperties, festivalBonus = 0, famineDeaths = 0 } = {}) {
     const details = [{ label: 'Base', amount: 5, source: 1 }];
     const add = (label, amount, source = 1) => { if (amount) details.push({ label, amount, source }); };
@@ -29,6 +29,11 @@
       const entry = infra[property.id];
       const count = number(typeof entry === 'object' && entry ? entry.built : entry);
       if (count) effects(property.effects, count, property.label || property.type);
+    });
+    const buildingEntries = object(buildings === undefined ? player.buildings : buildings);
+    buildingProperties.forEach(property => {
+      const active = number(buildingEntries[property.id]?.active);
+      if (active) effects(property.effects, active, property.label || property.type);
     });
     effects(baronyProperties && baronyProperties.effects, 1, 'Baronnie');
     const rate = number(player.tax_rate);
@@ -110,7 +115,7 @@
     }
     return { ...risk, occurred: true, roll, losses, destroyed };
   }
-  function updateHappinessPreview({ player, inventory, projection, infrastructures, infrastructureProperties, lord, barony, baronyProperties, festivalBonus = 0 }) {
+  function updateHappinessPreview({ player, inventory, projection, buildings, buildingProperties, infrastructures, infrastructureProperties, lord, barony, baronyProperties, festivalBonus = 0 }) {
     const state = { ...inventory };
     const deficit = Math.min(0, number(inventory.vivres) + (Number(projection.production.vivres) || 0));
     const deaths = Math.min(number(player.population), Math.ceil(Math.ceil(-deficit / 15) / 2));
@@ -119,7 +124,7 @@
       if (typeof projection.capacities[resource] === 'number') state[resource] = Math.min(state[resource], projection.capacities[resource]);
     });
     const population = Math.max(0, number(player.population) - deaths);
-    const happiness = calculateIDH({ player: { ...player, population }, inventory: state, infrastructures,
+    const happiness = calculateIDH({ player: { ...player, population }, inventory: state, buildings, buildingProperties, infrastructures,
       infrastructureProperties, lord, barony, baronyProperties, festivalBonus, famineDeaths: deaths });
     const risk = revoltRisk(happiness.idh, player);
     return { ...happiness, ...risk, festivalBonus, famineDeaths: deaths,

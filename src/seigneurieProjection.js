@@ -72,6 +72,12 @@ function calculateProjection({ player, inventory, buildings, infrastructures,
     });
   }
 
+  for (const entry of bp) {
+    const info = built[entry.id];
+    const active = amount(info?.active);
+    if (active) applyEffects(entry.effects, active, entry.label || entry.type, info);
+  }
+
   for (const entry of ip) {
     const raw = infra[entry.id] || infra[String(entry.id)] || 0;
     const count = typeof raw === 'object' ? amount(raw.built) : amount(raw);

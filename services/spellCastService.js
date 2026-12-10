@@ -53,6 +53,15 @@ async function getCurrentSpellContext(database, source) {
     if (!count) continue;
     for (const definition of parseJson(property.effects, [], 'Effets d’infrastructure')) applyModifier(context, definition, count);
   }
+  const buildings = parseJson(source.buildings, {}, 'Bâtiments');
+  if (Object.keys(buildings).length) {
+    const buildingProperties = await allSql(database, 'SELECT id, effects FROM building_properties ORDER BY id');
+    for (const property of buildingProperties) {
+      const active = Number(buildings[property.id]?.active) || 0;
+      if (!active) continue;
+      for (const definition of parseJson(property.effects, [], 'Effets de bâtiment')) applyModifier(context, definition, active);
+    }
+  }
   if (source.baronnie_id) {
     const property = await getSql(database, 'SELECT effects FROM barony_properties WHERE barony_id=?', [source.baronnie_id]);
     for (const definition of parseJson(property && property.effects, [], 'Effets de baronnie')) applyModifier(context, definition, 1);
@@ -93,7 +102,7 @@ async function castSpellAtomically({
 
   return withImmediateTransaction(dbPath, async database => {
     const source = await getSql(database,
-      'SELECT id, baronnie_id, infrastructures, inventaire_id, COALESCE(spells_cast,0) AS spells_cast FROM seigneuries WHERE id=?',
+      'SELECT * FROM seigneuries WHERE id=?',
       [sourceSeigneurieId]);
     if (!source) throw spellError(404, 'source_not_found', 'Seigneurie introuvable.');
     const context = await getCurrentSpellContext(database, source);

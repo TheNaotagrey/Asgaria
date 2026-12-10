@@ -176,7 +176,7 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
     }
     const festivalBonus = festival && festival.update_year === current.year && festival.update_number === current.number ? festival.bonus : 0;
     const happiness = calculateIDH({ player: { ...row, population }, inventory: state,
-      infrastructureProperties, lord: lord || {}, barony, baronyProperties, festivalBonus, famineDeaths });
+      buildingProperties, infrastructureProperties, lord: lord || {}, barony, baronyProperties, festivalBonus, famineDeaths });
     const risk = revoltRisk(happiness.idh, row);
     const infrastructures = safeParse(row.infrastructures, {});
     const revolt = resolveRevolt({ risk, population, inventory: state, infrastructures, properties: infrastructureProperties, random });

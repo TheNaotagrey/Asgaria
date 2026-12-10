@@ -1,4 +1,5 @@
 const { inventaireFields } = require('../transactions');
+const { tradeLinkLabels } = require('../src/gameRules');
 const { getSql } = require('../src/sqliteTransaction');
 
 function parse(value, fallback) {
@@ -78,6 +79,13 @@ function validateBuildingDefinition(db) {
         const previous = await getSql(db, 'SELECT * FROM building_properties WHERE id=?', [req.path.split('/')[1]]);
         if (!previous) return res.status(404).json({ error: 'Fiche introuvable.' });
         req.body = { ...previous, ...req.body };
+      }
+      const restrictions = parse(req.body.infra_restrictions, {});
+      const links = restrictions.trade_links;
+      if (links !== undefined && (!links || typeof links !== 'object' || Array.isArray(links) ||
+          Object.entries(links).some(([kind, minimum]) => !Object.prototype.hasOwnProperty.call(tradeLinkLabels, kind) ||
+            !Number.isSafeInteger(minimum) || minimum < 1))) {
+        throw new Error('Chaque minimum de liaisons commerciales doit être un entier positif.');
       }
       if (['pirate', 'mercenaire'].includes(req.body.player_type)) {
         const body = req.body;

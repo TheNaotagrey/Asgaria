@@ -56,7 +56,7 @@ async function context(db, player) {
   catch (error) { fail(400, 'invalid_configuration', error.message); }
   const projection = calculateProjection({ player, inventory, buildingProperties, infrastructureProperties, baronyProperties });
   return { player, inventory, rules, projection, buildingProperties, infrastructureProperties, baronyProperties,
-    quotas: tradeCapacity(player.infrastructures, infrastructureProperties, baronyProperties) };
+    quotas: tradeCapacity(player.infrastructures, infrastructureProperties, baronyProperties, player.buildings, buildingProperties) };
 }
 function requireAccess(ctx) { if (!ctx.rules.unlocked) fail(403, 'auction_locked', 'Construisez une structure donnant accès à l’Hôtel des ventes.'); }
 function expectedPeriod(player, expected) {

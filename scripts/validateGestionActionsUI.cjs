@@ -92,10 +92,11 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/gestion-act
   });
   app.use(express.static(path.resolve(__dirname, '..')));
   const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
-  const browser = await chromium.launch({ headless: true, executablePath: process.env.UI_BROWSER_PATH });
-  fs.mkdirSync(output, { recursive: true });
   const url = `http://127.0.0.1:${server.address().port}/gestion.html`;
+  let browser;
   try {
+    browser = await chromium.launch({ headless: true, executablePath: process.env.UI_BROWSER_PATH });
+    fs.mkdirSync(output, { recursive: true });
     for (const mode of [false, true]) for (const width of [1440,390]) {
       admin = mode; disconnected = false; failActivation = false; writes.length = 0;
       await f.sql(db => runSql(db, "UPDATE players SET buildings='{\"1\":{\"built\":1,\"active\":1}}',infrastructures='{}' WHERE id=1"));
@@ -200,6 +201,26 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/gestion-act
       assert.equal(await page.locator('#tradeRouteSave').isDisabled(), false);
       await page.screenshot({ path: path.join(output, `${mode?'admin':'joueur'}-${width}-trajet.png`), fullPage: true });
       await page.locator('#tradeRouteCancel').click();
+      const originalMap = await canvas.boundingBox();
+      const tradeEntries = (firstId, size) => Array.from({ length: size }, (_, index) => ({
+        id: firstId + index, barony_id_1: 1, barony_id_2: 3, path: []
+      }));
+      const extraRoutes = '**/api/trade_routes?*';
+      const extraLines = '**/api/trade_lines?*';
+      await page.route(extraRoutes, route => route.fulfill({ json: tradeEntries(100, 14) }));
+      await page.route(extraLines, route => route.fulfill({ json: tradeEntries(200, 1) }));
+      await page.reload(); await page.waitForSelector('.activate-input', { state: 'attached' });
+      await page.locator('.tab-btn[data-tab="commerce"]').click();
+      const groupHeaders = page.locator('#tradeRoutes .trade-group-heading th');
+      await groupHeaders.last().waitFor();
+      assert.deepEqual(await groupHeaders.allTextContents(), ['Voisins', 'Routes terrestres', 'Lignes maritimes']);
+      assert.equal(await page.locator('#tradeRoutes .trade-link-row').count(), 16);
+      const expandedMap = await canvas.boundingBox();
+      assert.ok(Math.abs(expandedMap.height - originalMap.height) <= 1);
+      assert.ok(Math.abs(expandedMap.width / expandedMap.height - 2) < 0.02);
+      await page.screenshot({ path: path.join(output, `${mode?'admin':'joueur'}-${width}-liaisons-commerciales.png`), fullPage: true });
+      await page.unroute(extraRoutes);
+      await page.unroute(extraLines);
       disconnected = true;
       await page.reload(); await page.waitForSelector('.activate-input');
       await page.locator('.tab-btn[data-tab="commerce"]').click();
@@ -253,16 +274,50 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/gestion-act
       assert.equal(await page.locator('#tab-batiments table').count(), 1);
       const specialists = buildings;
       const addRow = specialists.locator('tbody tr').last();
-      await addRow.locator('input').first().fill('Trésorier');
+      const specialistName = addRow.locator('input').first();
+      await specialistName.fill('Trésorier');
+      const shortNameWidth = (await specialistName.boundingBox()).width;
+      await specialistName.fill('Trésorier des compagnies du littoral oriental');
+      assert.ok((await specialistName.boundingBox()).width > shortNameWidth);
+      assert.equal(await specialistName.evaluate(input => getComputedStyle(input.closest('td')).whiteSpace), 'nowrap');
+      await specialistName.fill('Trésorier');
       const maximum = addRow.locator('td').nth(3);
       await maximum.locator('select').first().selectOption('custom');
-      await maximum.getByRole('spinbutton', { name: 'Valeur du maximum' }).fill('35');
+      const maximumAmount = maximum.getByRole('spinbutton', { name: 'Valeur du maximum' });
+      await maximumAmount.fill('35');
+      const shortAmountWidth = (await maximumAmount.boundingBox()).width;
+      await maximumAmount.fill('123456789012345');
+      assert.ok((await maximumAmount.boundingBox()).width > shortAmountWidth);
+      await maximumAmount.fill('35');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       for (const price of [12, 15, 25]) {
         await addRow.getByRole('button', { name: 'Ajouter un rang' }).click();
         const rank = addRow.locator('ol li').last();
         await rank.locator('select').selectOption('or_');
         await rank.locator('input[type="number"]').fill(String(price));
       }
+      const cost = addRow.locator('ol li').first();
+      const resource = cost.locator('select');
+      await resource.selectOption('maitres_oeuvre');
+      const quantity = cost.locator('input[type="number"]');
+      await quantity.fill('123456789012345');
+      assert.equal(await cost.evaluate(row => {
+        const select = row.querySelector('select');
+        const input = row.querySelector('input[type="number"]');
+        const ctx = document.createElement('canvas').getContext('2d');
+        const measure = (element, text) => {
+          const { fontSize, fontFamily } = getComputedStyle(element);
+          ctx.font = fontSize + ' ' + fontFamily;
+          return ctx.measureText(text).width;
+        };
+        const option = select.selectedOptions[0].textContent;
+        return select.clientWidth >= measure(select, option) + 16 &&
+          input.clientWidth >= measure(input, input.value) + 18;
+      }), true);
+      await quantity.hover();
+      await page.screenshot({ path: path.join(output, `administration-${width}-ressources.png`), fullPage: true });
+      await resource.selectOption('or_');
+      await quantity.fill('12');
       await page.screenshot({ path: path.join(output, `administration-${width}-mercenaire.png`), fullPage: true });
       const saved = page.waitForResponse(res => res.url().endsWith('/api/building_properties') && res.request().method() === 'POST');
       await addRow.getByRole('button', { name: 'Ajouter', exact: true }).click();
@@ -279,7 +334,7 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/gestion-act
     assert.ok(dialogs.some(text => text.includes('temporairement refusée')));
     console.log('Gestion : emploi du marché, activation persistante/rollback visible et destinations sans route existante validés en joueur/admin et ordinateur/mobile.');
   } finally {
-    await browser.close();
+    if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
     await new Promise(resolve => catalogDb.close(resolve));
     f.cleanup();

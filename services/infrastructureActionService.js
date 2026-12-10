@@ -1,3 +1,5 @@
+const { instantProductionState } = require('../src/gameRules');
+const { isBuildingAvailable } = require('../src/playerTypes');
 const { inventaireFields } = require('../transactions');
 const { calculateProjection } = require('../src/seigneurieProjection');
 const { employmentAllowed } = require('../src/employmentPolicy');
@@ -113,6 +115,7 @@ async function destroyInfrastructure({ dbPath, actor, playerId, infrastructureId
       }
     });
     if (nextBuilt) infrastructures[id] = updated;
+    else if (updated.production_choices) infrastructures[id] = { built: 0, production_choices: updated.production_choices };
     else delete infrastructures[id];
     const { inventory, ...props } = await loadContext(database, player);
     const currentEmployment = employmentResult(player, inventory, parseObject(player.buildings, 'État des bâtiments'), player.infrastructures, props);
@@ -125,51 +128,58 @@ async function destroyInfrastructure({ dbPath, actor, playerId, infrastructureId
   });
 }
 
-async function assignInfrastructureWorkers({ dbPath, actor, playerId, infrastructureId, effectIndex, quantity }) {
+async function loadActionConstruction(database, player, id, building) {
+  const field = building ? 'buildings' : 'infrastructures';
+  const properties = building ? 'building_properties' : 'infrastructure_properties';
+  const constructions = parseObject(player[field] || '{}', 'État des constructions');
+  const entry = currentInfrastructure(constructions, id);
+  const count = building ? Number(entry.active) : entry.built;
+  if (!Number.isSafeInteger(count) || count < 1 || count > entry.built) {
+    throw actionError(building ? 'Ce bâtiment doit être actif.' : "Cette infrastructure n’est pas construite.");
+  }
+  const property = await getSql(database, 'SELECT * FROM ' + properties + ' WHERE id=?', [id]);
+  if (!property || (building && !isBuildingAvailable(property, player.type))) {
+    throw actionError('Construction introuvable.');
+  }
+  return { field, constructions, entry, count, property, effects: effectsFor(property) };
+}
+
+async function assignInfrastructureWorkers({ dbPath, actor, playerId, infrastructureId, effectIndex, quantity, building = false }) {
   const id = integer(infrastructureId, 'Infrastructure');
   const index = integer(effectIndex, 'Effet', 0);
   const amount = integer(quantity, 'Quantité', 0);
   return withImmediateTransaction(dbPath, async database => {
     const player = await loadPlayer(database, actor, playerId);
-    const infrastructures = parseObject(player.infrastructures, 'État des infrastructures');
-    const existing = currentInfrastructure(infrastructures, id);
-    if (!Number.isSafeInteger(existing.built) || existing.built < 1) throw actionError('Cette infrastructure n’est pas construite.');
-    const property = await getSql(database, 'SELECT * FROM infrastructure_properties WHERE id=?', [id]);
-    if (!property) throw actionError('Infrastructure introuvable.');
-    const effects = effectsFor(property);
+    const { field, constructions, entry: existing, count, effects } = await loadActionConstruction(database, player, id, building);
     const effect = effects[index];
     if (!effect || effect.type !== 'variable_workers') throw actionError('Effet d’affectation introuvable.');
     const maxWorkers = Number(effect.max_workers);
     if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 0 || !Number.isSafeInteger(existing.built) || existing.built < 0 ||
-        !Number.isSafeInteger(maxWorkers * existing.built)) {
+        !Number.isSafeInteger(maxWorkers * count)) {
       throw actionError('Limite de travailleurs de l’infrastructure invalide.');
     }
-    if (amount > maxWorkers * existing.built) throw actionError('La quantité dépasse le maximum de travailleurs pour les infrastructures construites.');
+    if (amount > maxWorkers * count) throw actionError('La quantité dépasse le maximum de travailleurs pour cette construction.');
     const { inventory, ...props } = await loadContext(database, player);
-    const currentEmployment = employmentResult(player, inventory, parseObject(player.buildings, 'État des bâtiments'), player.infrastructures, props);
+    const currentEmployment = employmentResult(player, inventory, player.buildings, player.infrastructures, props);
     const updated = { ...existing, [`effect_${index}_workers`]: amount };
-    infrastructures[id] = updated;
-    const projection = employmentResult(player, inventory, parseObject(player.buildings, 'État des bâtiments'), infrastructures, props);
+    constructions[id] = updated;
+    const projection = employmentResult(player, inventory, building ? constructions : player.buildings,
+      building ? player.infrastructures : constructions, props);
     if (!employmentAllowed(currentEmployment.employment.employed, projection.employment.employed, player.population)) {
       throw actionError('Travailleurs insuffisants pour cette affectation.');
     }
-    await runSql(database, 'UPDATE players SET infrastructures=? WHERE id=?', [JSON.stringify(infrastructures), player.id]);
-    return { infrastructures, employment: projection.employment, employmentDetails: projection.employmentDetails };
+    await runSql(database, 'UPDATE players SET ' + field + '=? WHERE id=?', [JSON.stringify(constructions), player.id]);
+    return { [field]: constructions, employment: projection.employment, employmentDetails: projection.employmentDetails };
   });
 }
 
-async function useInfrastructureProduction({ dbPath, actor, playerId, infrastructureId, effectIndex, quantity }) {
+async function useInfrastructureProduction({ dbPath, actor, playerId, infrastructureId, effectIndex, quantity, building = false }) {
   const id = integer(infrastructureId, 'Infrastructure');
   const index = integer(effectIndex, 'Effet', 0);
   const amount = integer(quantity, 'Quantité');
   return withImmediateTransaction(dbPath, async database => {
     const player = await loadPlayer(database, actor, playerId);
-    const infrastructures = parseObject(player.infrastructures, 'État des infrastructures');
-    const entry = currentInfrastructure(infrastructures, id);
-    if (!Number.isSafeInteger(entry.built) || entry.built < 1) throw actionError('Cette infrastructure n’est pas construite.');
-    const property = await getSql(database, 'SELECT * FROM infrastructure_properties WHERE id=?', [id]);
-    if (!property) throw actionError('Infrastructure introuvable.');
-    const effects = effectsFor(property);
+    const { field, constructions, entry, count, property, effects } = await loadActionConstruction(database, player, id, building);
     const effect = effects[index];
     if (!effect || effect.type !== 'instant_production') throw actionError('Effet de production immédiate introuvable.');
     if (!inventaireFields.includes(effect.resource)) throw actionError('Ressource produite invalide.');
@@ -181,8 +191,9 @@ async function useInfrastructureProduction({ dbPath, actor, playerId, infrastruc
       ? 0 : Number(effect.uses_per_month);
     if (!Number.isSafeInteger(usesPerMonth) || usesPerMonth < 0) throw actionError('Limite d’utilisations de l’effet invalide.');
     const key = `effect_${index}_remaining`;
-    const remaining = numberOrZero(entry[key]);
-    if (usesPerMonth > 0 && (!Number.isSafeInteger(remaining) || amount > remaining)) {
+    const recipe = instantProductionState(property, effects, index, entry, count);
+    if (recipe.blocked) throw actionError('Une autre recette de ce groupe a déjà été utilisée durant cette période.');
+    if (usesPerMonth > 0 && (!Number.isSafeInteger(recipe.remaining) || amount > recipe.remaining)) {
       throw actionError('Utilisations insuffisantes pour cet effet.');
     }
     const costObject = effect.costs === undefined ? {} : effect.costs;
@@ -203,8 +214,8 @@ async function useInfrastructureProduction({ dbPath, actor, playerId, infrastruc
     const inventoryAfter = { ...inventory };
     for (const [resource, cost] of Object.entries(costs)) inventoryAfter[resource] = numberOrZero(inventoryAfter[resource]) - cost;
     inventoryAfter[effect.resource] = numberOrZero(inventoryAfter[effect.resource]) + produced;
-    const projection = employmentResult(player, inventoryAfter, parseObject(player.buildings, 'État des bâtiments'), infrastructures, props);
-    const currentEmployment = employmentResult(player, inventory, parseObject(player.buildings, 'État des bâtiments'), infrastructures, props);
+    const projection = employmentResult(player, inventoryAfter, player.buildings, player.infrastructures, props);
+    const currentEmployment = employmentResult(player, inventory, player.buildings, player.infrastructures, props);
     if (!employmentAllowed(currentEmployment.employment.employed, projection.employment.employed, player.population)) {
       throw actionError('Population insuffisante pour cette production.');
     }
@@ -223,12 +234,17 @@ async function useInfrastructureProduction({ dbPath, actor, playerId, infrastruc
     }
     if (produced) await runSql(database, `UPDATE inventaire SET ${effect.resource}=${effect.resource}+? WHERE id=?`, [produced, player.inventaire_id]);
     if (produced) await runSql(database, 'INSERT INTO transactions (seigneurie_id, resource, amount) VALUES (?,?,?)', [player.id, effect.resource, produced]);
-    if (usesPerMonth > 0) entry[key] = remaining - amount;
-    else delete entry[key];
-    infrastructures[id] = entry;
-    await runSql(database, 'UPDATE players SET infrastructures=? WHERE id=?', [JSON.stringify(infrastructures), player.id]);
+    if (recipe.group) {
+      entry.production_choices = { ...entry.production_choices,
+        [recipe.group]: { resource: effect.resource, spent: recipe.spent + amount } };
+    }
+    if (usesPerMonth > 0) {
+      entry[key] = recipe.group ? recipe.remaining - amount : numberOrZero(entry[key]) - amount;
+    } else delete entry[key];
+    constructions[id] = entry;
+    await runSql(database, 'UPDATE players SET ' + field + '=? WHERE id=?', [JSON.stringify(constructions), player.id]);
     const finalInventory = await getSql(database, 'SELECT * FROM inventaire WHERE id=?', [player.inventaire_id]);
-    return { infrastructures, inventaire: finalInventory };
+    return { [field]: constructions, inventaire: finalInventory };
   });
 }
 

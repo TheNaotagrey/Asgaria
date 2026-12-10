@@ -1519,6 +1519,15 @@ function openInstantProductionPopup(initial, onSave) {
   popup.appendChild(amtDiv);
   popup.appendChild(usesDiv);
   popup.appendChild(perDiv);
+  const groupLabel = document.createElement('label');
+  groupLabel.textContent = 'Groupe de recettes exclusives ';
+  const groupInput = document.createElement('input');
+  groupInput.type = 'text';
+  groupInput.maxLength = 40;
+  groupInput.value = initial.exclusive_group ?? '';
+  groupInput.title = 'Donnez le même nom aux recettes dont une seule peut être utilisée par période.';
+  groupLabel.appendChild(groupInput);
+  popup.appendChild(groupLabel);
   popup.appendChild(costDiv);
 
   const btnRow = document.createElement('div');
@@ -1548,6 +1557,8 @@ function openInstantProductionPopup(initial, onSave) {
       amount: parseInt(amtInput.value, 10) || 0,
       uses_per_month: parseInt(usesInput.value, 10) || 0,
       per_building: perInput.checked,
+      ...(groupInput.value.trim() || initial.exclusive_group != null
+        ? { exclusive_group: groupInput.value.trim() } : {}),
       costs,
     });
     overlay.remove();
@@ -1626,12 +1637,12 @@ function openVariableWorkersPopup(initial, onSave) {
   });
 }
 
-function openRestrictionsPopup(initialVal, onSave) {
+function openRestrictionsPopup(initialVal, onSave, allowTradeLinks) {
   const overlay = document.createElement('div');
   overlay.className = 'popup-overlay';
   const popup = document.createElement('div');
   popup.className = 'popup';
-  const editor = makeRestrictionsInput(initialVal);
+  const editor = makeRestrictionsInput(initialVal, allowTradeLinks);
   popup.appendChild(editor);
   const btnRow = document.createElement('div');
   const saveBtn = document.createElement('button');
@@ -1652,7 +1663,7 @@ function openRestrictionsPopup(initialVal, onSave) {
   });
 }
 
-function makeRestrictionsInput(val){
+function makeRestrictionsInput(val, allowTradeLinks){
   const container = document.createElement('div');
   const list = document.createElement('div');
   container.appendChild(list);
@@ -1672,7 +1683,8 @@ function makeRestrictionsInput(val){
       {id:'infrastructure', name:'Infrastructure'},
       {id:'population', name:'Population'},
       {id:'resource', name:'Ressource'},
-      {id:'tag', name:'Tag'}
+      {id:'tag', name:'Tag'},
+      ...(allowTradeLinks ? [{id:'trade_links', name:'Liaisons commerciales'}] : [])
     ];
     typeOptions.forEach(o=>{
       const op = document.createElement('option');
@@ -1754,6 +1766,19 @@ function makeRestrictionsInput(val){
         qty.min = '0';
         qty.value = data.value ?? '';
         valSpan.appendChild(qty);
+      }else if(typeSel.value === 'trade_links'){
+        const kind = document.createElement('select');
+        kind.setAttribute('aria-label', 'Type de liaison');
+        Object.entries(GameRules.tradeLinkLabels).forEach(([id, label]) => {
+          kind.add(new Option(label, id, false, id === data.kind));
+        });
+        keySpan.appendChild(kind);
+        const qty = document.createElement('input');
+        qty.type = 'number';
+        qty.min = '1';
+        qty.value = data.value ?? '';
+        qty.setAttribute('aria-label', 'Nombre minimum de liaisons');
+        valSpan.appendChild(qty);
       }else if(typeSel.value === 'tag'){
         const sel = document.createElement('select');
         const blank = document.createElement('option');
@@ -1805,7 +1830,10 @@ function makeRestrictionsInput(val){
     if(obj.population){
       addRow('population',{value:obj.population});
     }
-    if(!obj.buildings && !obj.infrastructures && !obj.resources && !obj.population && !obj.tags){
+    if (allowTradeLinks && obj.trade_links) {
+      Object.entries(obj.trade_links).forEach(([kind, value]) => addRow('trade_links', { kind, value }));
+    }
+    if(!list.children.length){
       addRow();
     }
   }catch(e){
@@ -1817,6 +1845,7 @@ function makeRestrictionsInput(val){
     const infrastructures = {};
     const resources = {};
     const tags = [];
+    const tradeLinks = {};
     let population;
     list.querySelectorAll('.restriction-row').forEach(rw=>{
       const type = rw.querySelector('select').value;
@@ -1842,6 +1871,10 @@ function makeRestrictionsInput(val){
         const r = sel.value;
         const q = parseInt(inp.value,10);
         if (r && !isNaN(q)) resources[r] = q;
+      }else if(type === 'trade_links'){
+        const kind = rw.querySelector('span select').value;
+        const quantity = Number(rw.querySelector('span input').value);
+        if (Number.isSafeInteger(quantity) && quantity > 0) tradeLinks[kind] = quantity;
       }else if(type === 'tag'){
         const spans = rw.querySelectorAll('span');
         const tagSel = spans[0].querySelector('select');
@@ -1858,6 +1891,7 @@ function makeRestrictionsInput(val){
     if(Object.keys(resources).length) res.resources = resources;
     if(population != null) res.population = population;
     if(tags.length) res.tags = tags;
+    if (Object.keys(tradeLinks).length) res.trade_links = tradeLinks;
     return JSON.stringify(res);
   };
   return container;
@@ -1880,7 +1914,7 @@ function makeEffectsInput(val, effectContext){
     blank.value = '';
     typeSel.appendChild(blank);
     const typeOptions = [
-      {id:'storage', name:'Stockage', availableIn:['specialist', 'infrastructure']},
+      {id:'storage', name:'Stockage', availableIn:['building', 'specialist', 'infrastructure']},
       {id:'production', name:'Production ressource'},
       {id:'building_production', name:'Prod. bâtiment'},
       {id:'infra_production', name:'Mult. infrastructure'},
@@ -1903,7 +1937,7 @@ function makeEffectsInput(val, effectContext){
       {id:'random_luxury', name:'Ressource de luxe aléatoire', availableIn:['spell']}
     ];
     typeOptions.forEach(o=>{
-      const availableIn = o.availableIn || ['infrastructure'];
+      const availableIn = o.availableIn || ['building', 'infrastructure'];
       const available = !effectContext || availableIn.includes(effectContext);
       const isSpellEffect = availableIn.includes('spell');
       if(type !== o.id && ((effectContext === 'spell' && !isSpellEffect) ||
@@ -1955,7 +1989,7 @@ function makeEffectsInput(val, effectContext){
             const costCount = d.costs ? Object.keys(d.costs).length : 0;
             const usesTxt = d.uses_per_month ? `, ${d.uses_per_month}/mois${d.per_building === false ? ' total' : '/bât'}` : '';
             summarySpan.textContent = `${d.amount} ${resObj ? resObj.name : d.resource}` +
-              usesTxt +
+              usesTxt + (d.exclusive_group ? ', groupe : ' + d.exclusive_group : '') +
               (costCount ? `, coûts: ${costCount}` : '');
           }
         }else if(typeSel.value === 'variable_workers'){
@@ -2126,6 +2160,7 @@ function makeEffectsInput(val, effectContext){
             amount: data.amount,
             uses_per_month: data.uses_per_month || 0,
             per_building: data.per_building !== false,
+            ...(data.exclusive_group != null ? { exclusive_group: data.exclusive_group } : {}),
             costs: data.costs || {}
           });
         }
@@ -2434,12 +2469,17 @@ function renderTable(container, rows, opts){
             parts.push(`T:${name}${cmp}${t.value}`);
           });
         }
+        if (obj.trade_links) {
+          Object.entries(obj.trade_links).forEach(([kind, minimum]) => {
+            parts.push(GameRules.tradeLinkLabels[kind] + ' × ' + minimum);
+          });
+        }
         const short = parts.slice(0,3);
         if(parts.length > 3) short.push('…');
         summary.textContent = short.join(', ');
       }
       editBtn.addEventListener('click', ()=>{
-        openRestrictionsPopup(hidden.value, v=>{ hidden.value = v; updateSummary(); });
+        openRestrictionsPopup(hidden.value, v=>{ hidden.value = v; updateSummary(); }, field === 'infra_restrictions');
       });
       updateSummary();
       container.appendChild(summary);
@@ -2491,7 +2531,6 @@ function renderTable(container, rows, opts){
       const qty = document.createElement('input');
       qty.type = 'number';
       qty.min = '0';
-      qty.style.width = '6em';
       qty.value = per;
       qty.setAttribute('aria-label', 'Valeur du maximum');
       if (!isTag && val != null && val !== '' && !maxOptions.some(option => String(option.id) === String(val))) {

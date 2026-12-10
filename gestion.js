@@ -466,7 +466,7 @@ function previewTaxRate(rate) {
   gameState.s = { ...gameState.s, tax_rate: rate };
   gameState.revoltPreview = HappinessRules.updateHappinessPreview({ player: gameState.s,
     inventory: gameState.inv, infrastructures: gameState.infrastructures,
-    infrastructureProperties: Object.values(gameState.ipMap), lord: gameState.lord, barony: gameState.barony,
+    buildingProperties: Object.values(gameState.bpMap), infrastructureProperties: Object.values(gameState.ipMap), lord: gameState.lord, barony: gameState.barony,
     baronyProperties: gameState.baronyProps, festivalBonus: gameState.festival?.bonus || 0,
     projection: { production: gameState.production, capacities: gameState.capacities } });
   renderUpdatePanel(gameState.updateStatus, gameState.inv, gameState.production);
@@ -493,7 +493,7 @@ function initFestivalForm() {
     Object.entries(chosen).forEach(([key, amount]) => { remaining[key] = Math.max(0, (Number(remaining[key]) || 0) - amount); });
     const risk = gameState.revoltPreview ? HappinessRules.updateHappinessPreview({
       player: gameState.s, inventory: remaining, infrastructures: gameState.infrastructures,
-      infrastructureProperties: Object.values(gameState.ipMap), lord: gameState.lord, barony: gameState.barony,
+      buildingProperties: Object.values(gameState.bpMap), infrastructureProperties: Object.values(gameState.ipMap), lord: gameState.lord, barony: gameState.barony,
       baronyProperties: gameState.baronyProps, festivalBonus: quote.bonus,
       projection: { production: gameState.production, capacities: gameState.capacities }
     }) : null;
@@ -826,15 +826,15 @@ async function loadAndRender(seigneurieId) {
       <div id="resourceTables" class="resource-tables">
         <div class="resource-table-container">
           <h2>Ressources de base</h2>
-          <table id="basicResourcesTable" class="admin-table"></table>
+          <table id="basicResourcesTable" class="admin-table resource-stock-table"></table>
         </div>
         <div class="resource-table-container">
           <h2>Ressources de Luxe</h2>
-          <table id="luxuryResourcesTable" class="admin-table"></table>
+          <table id="luxuryResourcesTable" class="admin-table resource-stock-table"></table>
         </div>
         <div class="resource-table-container">
           <h2>Ressources Militaires</h2>
-          <table id="militaryResourcesTable" class="admin-table"></table>
+          <table id="militaryResourcesTable" class="admin-table resource-stock-table"></table>
         </div>
       </div>
       </div>
@@ -989,7 +989,7 @@ async function loadAndRender(seigneurieId) {
         <div class="resource-tables">
           <div class="resource-table-container">
             <h2>Ressources Militaires</h2>
-            <table id="ostMilitaryResourcesTable" class="admin-table"></table>
+            <table id="ostMilitaryResourcesTable" class="admin-table resource-stock-table"></table>
           </div>
         </div>`;
     }
@@ -1048,8 +1048,9 @@ async function loadAndRender(seigneurieId) {
     const commercialDiv = document.getElementById('commercialInfra');
     const freePop = availableWorkers(s.population, employment, employmentDetails);
     if (prodDiv) {
+      const hasBuildingActions = buildingProps.some(hasConstructionActions);
       let html = '<table class="admin-table" id="buildingsTable">';
-      html += '<tr><th>Nom</th><th>Production</th><th>' + (s.type === 'eveque' ? 'Moines par exemplaire' : 'Employés') + '</th><th>Requis</th><th>Construits</th><th>Max</th><th>Activer</th><th>Prod. Tot.</th><th>Emp. Tot.</th><th>Coût</th><th>Construire</th><th>Détruire</th></tr>';
+      html += '<tr><th>Nom</th><th>Production</th><th>' + (s.type === 'eveque' ? 'Moines par exemplaire' : 'Employés') + '</th><th>Requis</th><th>Construits</th><th>Max</th><th>Activer</th><th>Prod. Tot.</th><th>Emp. Tot.</th><th>Coût</th><th>Construire</th><th>Détruire</th>' + (hasBuildingActions ? '<th>Actions</th>' : '') + '</tr>';
       for (const bp of buildingProps) {
         let prodLabel = '';
         if (bp.produces) {
@@ -1125,6 +1126,14 @@ async function loadAndRender(seigneurieId) {
         try {
           const infraR = GameRules.buildingRequirements(bp, allInfraProps);
           const parts = [];
+          const tradeLinkCounts = data.tradeLinkCounts || { land: 0, naval: 0 };
+          for (const [kind, minimum] of Object.entries(infraR.trade_links || {})) {
+            const current = GameRules.tradeLinkCount(tradeLinkCounts, kind);
+            const ok = current >= minimum;
+            if (!ok) restrictionsMet = false;
+            parts.push('<span' + (ok ? '' : ' class="prod-negative"') + '>' +
+              GameRules.tradeLinkLabels[kind] + ' : ' + current + ' sur ' + minimum + '</span>');
+          }
           if (infraR.buildings) {
             for (const [bid, qty] of Object.entries(infraR.buildings)) {
               const ref = bpMap[String(bid)];
@@ -1219,17 +1228,24 @@ async function loadAndRender(seigneurieId) {
           html += `<td><button class="build-btn" data-id="${bp.id}"${canBuild ? '' : ' disabled'}>Construire</button></td>`;
         }
         if (built > 0) {
-          html += `<td><button class="destroy-btn" data-id="${bp.id}">Détruire</button></td></tr>`;
+          html += `<td><button class="destroy-btn" data-id="${bp.id}">Détruire</button></td>`;
         } else {
-          html += '<td></td></tr>';
+          html += '<td></td>';
         }
+        if (hasBuildingActions) {
+          html += '<td class="multi-col">' + renderConstructionActions(bp, info, active, productionDetails) + '</td>';
+        }
+        html += '</tr>';
       }
       html += '</table>';
       prodDiv.innerHTML = html;
 
       const table = document.getElementById('buildingsTable');
       table.addEventListener('click', handleBuildingTableClick);
-      table.addEventListener('change', handleBuildingActivationChange);
+      table.addEventListener('change', event => {
+        if (event.target.classList.contains('var-workers-input')) return handleInfraTableChange(event, true);
+        return handleBuildingActivationChange(event);
+      });
     }
 
     if (civilDiv) {
@@ -1270,6 +1286,7 @@ async function loadAndRender(seigneurieId) {
 }
 
 async function handleBuildingTableClick(e) {
+  if (e.target.classList.contains('instant-btn')) return handleInfraTableClick(e, true);
   const table = document.getElementById('buildingsTable');
   if (e.target.classList.contains('activate-save-btn')) {
     return handleBuildingActivationChange({ target: table.querySelector(`.activate-input[data-id="${e.target.dataset.id}"]`) });
@@ -1379,7 +1396,7 @@ async function handleBuildingActivationChange(e) {
   }
 }
 
-async function handleInfraTableClick(e) {
+async function handleInfraTableClick(e, building = false) {
   if (e.target.classList.contains('infra-build-btn')) {
     const id = e.target.dataset.id;
     console.log('[infra] Bouton de construction infrastructure cliqué pour', id);
@@ -1412,7 +1429,7 @@ async function handleInfraTableClick(e) {
     try {
       const payload = { id, index: idx, quantity: nb };
       if (currentSeigneurieId) payload.seigneurie_id = currentSeigneurieId;
-      const resp = await fetch('/api/infrastructure/instant_production', {
+      const resp = await fetch(building ? '/api/building/instant_production' : '/api/infrastructure/instant_production', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -1455,19 +1472,19 @@ async function handleInfraTableClick(e) {
   }
 }
 
-async function handleInfraTableChange(e) {
+async function handleInfraTableChange(e, building = false) {
   if (e.target.classList.contains('var-workers-input')) {
     const id = e.target.dataset.id;
     const idx = e.target.dataset.idx;
     const qty = parseInt(e.target.value,10) || 0;
-    const ip = gameState.ipMap[id];
-    const entry = gameState.infrastructures[id] || gameState.infrastructures[String(id)] || {};
-    const built = typeof entry === 'object' ? (entry.built || 0) : entry;
+    const property = (building ? gameState.bpMap : gameState.ipMap)[id];
+    const entry = (building ? gameState.buildings : gameState.infrastructures)[id] || {};
+    const count = building ? entry.active : typeof entry === 'object' ? (entry.built || 0) : entry;
     let eff;
-    try { eff = JSON.parse(ip.effects || '[]')[idx]; } catch { eff = null; }
+    try { eff = JSON.parse(property.effects || '[]')[idx]; } catch { eff = null; }
     if(!eff) return;
-    const maxWorkers = (eff.max_workers || 0) * built;
-    const current = entry[`effect_${idx}_workers`] || 0;
+    const maxWorkers = (eff.max_workers || 0) * count;
+    const current = Math.min(maxWorkers, entry[`effect_${idx}_workers`] || 0);
     const freePop = availableWorkers(gameState.s.population, gameState.employment, gameState.employmentDetails, current);
     if(qty > maxWorkers){
       alert('Nombre trop élevé');
@@ -1484,7 +1501,7 @@ async function handleInfraTableChange(e) {
     try {
       const payload = { id, index: idx, quantity: qty };
       if (currentSeigneurieId) payload.seigneurie_id = currentSeigneurieId;
-      const resp = await fetch('/api/infrastructure/assign_workers', {
+      const resp = await fetch(building ? '/api/building/assign_workers' : '/api/infrastructure/assign_workers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -1646,44 +1663,52 @@ function buildInfraTable(list, infraBuilt = {}, inv = {}, tableId, editable = fa
       html += '<td></td>';
     }
 
-    let extraHtml = '';
-    try {
-      const effects = ip.effects ? JSON.parse(ip.effects) : [];
-      const tables = [];
-      if (built > 0) {
-        effects.forEach((eff, idx) => {
-          if (eff.type === 'instant_production') {
-            const remainKey = `effect_${idx}_remaining`;
-            const remaining = entryObj[remainKey] || 0;
-            const label = resourceLabels[eff.resource] || eff.resource;
-            const baseCosts = eff.costs || {};
-            const costStr = Object.entries(baseCosts).map(([r,a])=>{
-              const lbl = resourceLabels[r] || r; return `${lbl}: ${a*remaining}`; }).join(', ');
-            tables.push(`<table class="admin-table instant-prod-table"><tr><th>Production</th><th>Restant</th><th>Nb</th><th>Coût total</th><th>Convertir</th></tr><tr><td class="prod-cell" data-base="${eff.amount}" data-res="${eff.resource}">${eff.amount} ${label}</td><td class="rem-cell">${remaining}</td><td><input type="number" class="inst-nb" min="1" max="${remaining}" value="${remaining}" oninput="updateInstantCost(this)"></td><td class="cost-cell" data-costs='${JSON.stringify(baseCosts)}'>${costStr}</td><td><button class="instant-btn" data-id="${ip.id}" data-idx="${idx}">Convertir</button></td></tr></table>`);
-          } else if (eff.type === 'variable_workers') {
-            const workerKey = `effect_${idx}_workers`;
-            const assigned = entryObj[workerKey] || 0;
-            const maxWorkers = (eff.max_workers || 0) * built;
-            const label = resourceLabels[eff.resource] || eff.resource;
-            let per = eff.amount || 0;
-            const details = productionDetails[eff.resource] || [];
-            const det = details.find(d => d.label === (ip.label || ip.type));
-            if (det && det.source) {
-              per = det.amount / det.source;
-            }
-            const prodTotal = assigned * per;
-            tables.push(`<table class="admin-table var-workers-table"><tr><th>Assignés</th><th>Max</th><th>Production</th></tr><tr><td><input type="number" class="var-workers-input" data-id="${ip.id}" data-idx="${idx}" min="0" max="${maxWorkers}" value="${assigned}" oninput="updateVarWorkers(this)"></td><td>${maxWorkers}</td><td class="vw-prod" data-per="${per}" data-res="${eff.resource}">${prodTotal} ${label}</td></tr></table>`);
-          }
-        });
-      }
-      if (tables.length) {
-        extraHtml = tables.join('');
-      }
-    } catch {}
+    const extraHtml = hasSpecialActions ? renderConstructionActions(ip, { ...entryObj, built }, built, productionDetails) : '';
     html += `${hasSpecialActions ? `<td class="multi-col">${extraHtml}</td>` : ''}</tr>`;
   }
   html += '</table>';
   return html;
+}
+
+function hasConstructionActions(property) {
+  return safeParse(property.effects, []).some(effect => effect.type === 'instant_production' || effect.type === 'variable_workers');
+}
+
+function renderConstructionActions(property, entry, count, productionDetails) {
+  if (!count) return '';
+  const effects = safeParse(property.effects, []);
+  const tables = [];
+  effects.forEach((effect, index) => {
+    const label = escapeHtml(resourceLabels[effect.resource] || effect.resource || '');
+    if (effect.type === 'instant_production') {
+      const { remaining, blocked } = GameRules.instantProductionState(property, effects, index, entry, count);
+      const quantity = remaining ?? 1;
+      const costs = effect.costs || {};
+      const total = Object.entries(costs).map(([resource, amount]) =>
+        escapeHtml(resourceLabels[resource] || resource) + ' : ' + amount * quantity).join(', ');
+      const reason = blocked ? 'Une autre recette a déjà été utilisée durant cette période.' : '';
+      const disabled = quantity ? '' : ' disabled';
+      tables.push(`<table class="admin-table instant-prod-table">
+        <tr><th>Production</th><th>Restant</th><th>Nb</th><th>Coût total</th><th>Convertir</th></tr>
+        <tr><td class="prod-cell" data-base="${Number(effect.amount)}" data-res="${escapeHtml(effect.resource)}">${Number(effect.amount) * quantity} ${label}</td>
+        <td class="rem-cell" title="${reason}">${blocked ? 'Autre recette choisie' : (remaining ?? 'Illimité')}</td>
+        <td><input type="number" class="inst-nb" min="1" ${remaining == null ? '' : 'max="' + remaining + '"'}
+          value="${quantity}" aria-label="Nombre de conversions" oninput="updateInstantCost(this)"${disabled}></td>
+        <td class="cost-cell" data-costs="${escapeHtml(JSON.stringify(costs))}">${total}</td>
+        <td><button class="instant-btn" data-id="${property.id}" data-idx="${index}"${disabled}>Convertir</button></td></tr></table>`);
+    } else if (effect.type === 'variable_workers') {
+      const maxWorkers = (Number(effect.max_workers) || 0) * count;
+      const assigned = Math.min(maxWorkers, entry[`effect_${index}_workers`] || 0);
+      const detail = (productionDetails[effect.resource] || []).find(item => item.label === (property.label || property.type));
+      const per = detail?.source ? detail.amount / detail.source : Number(effect.amount) || 0;
+      tables.push(`<table class="admin-table var-workers-table">
+        <tr><th>Assignés</th><th>Max</th><th>Production</th></tr>
+        <tr><td><input type="number" class="var-workers-input" data-id="${property.id}" data-idx="${index}" min="0"
+          max="${maxWorkers}" value="${assigned}" aria-label="Travailleurs assignés" oninput="updateVarWorkers(this)"></td>
+        <td>${maxWorkers}</td><td class="vw-prod" data-per="${per}" data-res="${escapeHtml(effect.resource)}">${assigned * per} ${label}</td></tr></table>`);
+    }
+  });
+  return tables.join('');
 }
 
 function updateInstantCost(el){
@@ -2327,7 +2352,7 @@ function buildTable(list, showMax = false, inv = {}, production = {}, production
         prodHtml = spanAmount(total);
       }
     }
-    const qtyHtml = editable ? `<input type="number" class="resource-input" data-key="${key}" value="${qty}" style="width:6em">` : qty;
+    const qtyHtml = editable ? `<input type="number" class="resource-input" data-key="${key}" value="${qty}">` : qty;
     html += `<tr><td>${label}</td><td>${qtyHtml}</td><td>${prodHtml}</td>`;
     if (showMax) html += `<td>${capacity[key] !== undefined ? capacity[key] : ''}</td>`;
     html += '</tr>';
@@ -3263,14 +3288,20 @@ async function renderTradeRoutes(baronyId) {
       const partner = getTradeBaronyById(edge.id);
       return partner && partner.seigneur_id ? { id: -edge.id, type: 'land', neighbor: true, barony_id_1: baronyId, barony_id_2: edge.id, partner_id: edge.id, partner_name: partner.name, seigneur_name: partner.seigneur_name || '', path: [] } : null;
     }).filter(Boolean);
-    tradeLinksState = [...landLinks, ...neighbors, ...seaLinks].sort((a, b) => a.partner_id - b.partner_id || a.type.localeCompare(b.type));
+    const groups = [
+      { id: 'neighbors', label: 'Voisins', links: neighbors },
+      { id: 'land', label: 'Routes terrestres', links: landLinks },
+      { id: 'naval', label: 'Lignes maritimes', links: seaLinks }
+    ].filter(group => group.links.length);
+    groups.forEach(group => group.links.sort((a, b) => a.partner_id - b.partner_id));
+    tradeLinksState = groups.flatMap(group => group.links);
     setTradePreview(null);
     await updateTradeMap(baronyId, tradeLinksState);
     if (!tradeLinksState.length) {
       container.textContent = 'Aucune route commerciale';
       return;
     }
-    const rows = tradeLinksState.map(link => {
+    function renderLinkRow(link) {
       const limitReached = link.type === 'land'
         ? (gameState.landTransactions >= (gameState.landTxMax || 0))
         : (gameState.navalTransactions >= (gameState.navalTxMax || 0));
@@ -3288,8 +3319,12 @@ async function renderTradeRoutes(baronyId) {
         <td title="${escapeHtml(buildTradeLinkSummary(link))}">${pathLength}</td>
         <td>${limitReached ? `<span class="tooltip trade-action-blocked" tabindex="0" aria-label="${escapeHtml(quotaReason)}">${tradeButton}<table class="tooltip-table"><tr><td>${escapeHtml(quotaReason)}</td></tr></table></span>` : tradeButton}</td>
       </tr>`;
-    }).join('');
-    container.innerHTML = `<table class="admin-table"><tr><th>Type</th><th>#</th><th>Baronnie</th><th>Propriétaire</th><th>Distance</th><th>Chemin</th><th></th></tr>${rows}</table>`;
+    }
+    const sections = groups.map(group => `<tbody class="trade-group-${group.id}">
+      <tr class="trade-group-heading"><th scope="rowgroup" colspan="7">${group.label}</th></tr>
+      ${group.links.map(renderLinkRow).join('')}
+    </tbody>`).join('');
+    container.innerHTML = `<table class="admin-table"><thead><tr><th scope="col">Type</th><th scope="col">#</th><th scope="col">Baronnie</th><th scope="col">Propriétaire</th><th scope="col">Distance</th><th scope="col">Chemin</th><th scope="col">Action</th></tr></thead>${sections}</table>`;
     container.querySelectorAll('.trade-link-row').forEach(row => {
       row.addEventListener('mouseenter', () => {
         const link = tradeLinksState.find(item => item.id === parseInt(row.dataset.linkId, 10) && item.type === row.dataset.linkType);

@@ -24,7 +24,7 @@ const { createTradeTransactionAtomically, createTradeLinkAtomically } = require(
 const { compareUpdatePositions, formatUpdateLabel, getLatestUnlockedUpdate, getNextUpdatePosition, getUnlockDateForUpdate, getUpdateKey, isUpdateUnlocked, normalizeUpdatePosition } = require('./src/updateCycle');
 const { validateUpdatePolicy, getUpdatePolicyBlocker } = require('./src/updatePolicy');
 const { calculateProjection } = require('./src/seigneurieProjection');
-const { tradeCapacity, buildingRequirements, constructionPopulationLimit, constructionWorkers } = require('./src/gameRules');
+const { tradeCapacity, buildingRequirements, tradeLinkLabels, tradeLinkCount, constructionPopulationLimit, constructionWorkers } = require('./src/gameRules');
 const { employmentAllowed } = require('./src/employmentPolicy');
 const { advanceSeigneurieUpdate } = require('./services/updateService');
 const { festivalSchema, organizeFestival } = require('./services/festivalService');
@@ -2135,6 +2135,21 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
               navalTxMaxDetails: [{ label: 'Base', amount: 0, source: 1 }],
               tagCounts: {}
             };
+            for (const property of props || []) {
+              const active = Number(buildings[property.id]?.active) || 0;
+              if (!active) continue;
+              safeParse(property.effects, []).forEach(definition => {
+                const label = property.label || property.type;
+                applySpellModifier(effectCtx, definition, active, label);
+                if (definition.type === 'unlock_page') new UnlockPageEffect(definition.page).apply(effectCtx, active, label);
+                if (definition.type === 'land_transaction_max_per_month') {
+                  new LandTransactionMaxPerMonthEffect(Number(definition.amount) || 0).apply(effectCtx, active, label);
+                }
+                if (definition.type === 'naval_transaction_max_per_month') {
+                  new NavalTransactionMaxPerMonthEffect(Number(definition.amount) || 0).apply(effectCtx, active, label);
+                }
+              });
+            }
             for (const ip of infraList) {
               effectCtx.currentInfraId = ip.id;
               const entry = infrastructures[ip.id] || infrastructures[String(ip.id)] || 0;
@@ -2258,7 +2273,7 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
               const advancedSpellDiscount = effectCtx.advancedSpellDiscount || 0;
               const spellRange = 5 + (effectCtx.spellRangeBonus || 0);
               const spellMax = effectCtx.spellMax || 0;
-              const tradeLimits = tradeCapacity(infrastructures, infraList, baronyProps);
+              const tradeLimits = tradeCapacity(infrastructures, infraList, baronyProps, buildings, props);
               const landTxMax = tradeLimits.land;
               const navalTxMax = tradeLimits.naval;
               const blockers = [];
@@ -2280,11 +2295,16 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
               }
               db.get('SELECT id FROM player_update_reports WHERE player_id=? ORDER BY created_at DESC, id DESC LIMIT 1', [s.id], async (reportErr, latestReport) => {
                 if (reportErr) return handleError(res, reportErr);
-                let festival;
-                try { festival = await getSql(db, 'SELECT * FROM player_festivals WHERE player_id=?', [s.id]); }
+                let festival, tradeLinkCounts;
+                try {
+                  [festival, tradeLinkCounts] = await Promise.all([
+                    getSql(db, 'SELECT * FROM player_festivals WHERE player_id=?', [s.id]),
+                    countTradeLinks(db, s.baronnie_id)
+                  ]);
+                }
                 catch (error) { return handleError(res, error); }
                 const festivalBonus = festival && festival.update_year === updateStatus.current.year && festival.update_number === updateStatus.current.number ? festival.bonus : 0;
-                const happinessInput = { player: s, inventory: inventaire, infrastructures, infrastructureProperties: infraList, lord: seig, barony, baronyProperties: baronyProps, festivalBonus };
+                const happinessInput = { player: s, inventory: inventaire, buildings, buildingProperties: props, infrastructures, infrastructureProperties: infraList, lord: seig, barony, baronyProperties: baronyProps, festivalBonus };
                 const { idh, idhDetails } = calculateIDH(happinessInput);
                 const revoltPreview = updateHappinessPreview({ ...happinessInput, projection: sharedProjection });
               res.json({
@@ -2301,12 +2321,13 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
                 buildings,
                 infrastructures,
                 capacities: sharedProjection.capacities,
-                buildingProductionBonus,
-                buildingProductionBonusDetails,
+                buildingProductionBonus: sharedProjection.buildingProductionBonus,
+                buildingProductionBonusDetails: sharedProjection.buildingProductionBonusDetails,
                 idh,
                 idhDetails,
                 festival: festival && festival.update_year === updateStatus.current.year && festival.update_number === updateStatus.current.number ? { bonus: festivalBonus, value: festival.value, resources: safeParse(festival.resources_json, {}) } : null,
                 revoltPreview,
+                tradeLinkCounts,
                 unlockedPages: { ...effectCtx.unlockedPages, hotel_des_ventes: AuctionRules.calculateRules(s, props, infraList).unlocked },
                 spellSuccess,
                 basicSpellDiscount,
@@ -2770,13 +2791,29 @@ function validateConstructionType(table) {
     }
   };
 }
-function validateAuctionEffects(req, res, next) {
+function validateConstructionEffects(req, res, next) {
   if (!['POST', 'PUT'].includes(req.method) || req.body.effects === undefined) return next();
   if (!isAdminActive(req.session ? req.session.user : null)) return res.status(403).json({ error: 'Accès interdit' });
-  try { AuctionRules.validateEffects(req.body.effects); next(); }
+  try {
+    const effects = AuctionRules.validateEffects(req.body.effects);
+    const recipes = new Set();
+    for (const effect of effects) {
+      const group = effect.exclusive_group;
+      if (group == null) continue;
+      if (effect.type !== 'instant_production' || typeof group !== 'string' ||
+          group.length > 40 || group !== group.trim()) {
+        throw new Error('Nom de groupe de recettes invalide.');
+      }
+      if (!group) continue;
+      const key = JSON.stringify([group, effect.resource]);
+      if (recipes.has(key)) throw new Error('Les recettes d’un même groupe doivent produire des ressources différentes.');
+      recipes.add(key);
+    }
+    next();
+  }
   catch (error) { res.status(400).json({ error: error.message }); }
 }
-app.use('/api/building_properties', validateAuctionEffects, validateConstructionType('building_properties'), validateBuildingDefinition(db), buildingPropsRouter);
+app.use('/api/building_properties', validateConstructionEffects, validateConstructionType('building_properties'), validateBuildingDefinition(db), buildingPropsRouter);
 
 const infraPropFields = ['player_type','pirate_site','revolt_destructible','label','type','max','workers_per_building','effects','costs','absolute_restrictions','restrictions','description'];
 const infraPropsRouter = crudRoutes('infrastructure_properties', infraPropFields);
@@ -2784,7 +2821,7 @@ infraPropsRouter.use((req,res,next)=>{
   if(['POST','PUT','DELETE'].includes(req.method)) return requireAdmin(req,res,next);
   next();
 });
-app.use('/api/infrastructure_properties', validateAuctionEffects, validateConstructionType('infrastructure_properties'), (req, res, next) => {
+app.use('/api/infrastructure_properties', validateConstructionEffects, validateConstructionType('infrastructure_properties'), (req, res, next) => {
   if (!['POST', 'PUT'].includes(req.method)) return next();
   if (!isAdminActive(req.session.user)) return res.status(403).json({ error: 'Accès interdit' });
   if (req.body.player_type === 'pirate') {
@@ -2830,11 +2867,14 @@ function applySpellModifier(effectCtx, definition, count, label) {
 function getSpellEffectContext(seigneurie, callback) {
   const infrastructures = safeParse(seigneurie.infrastructures, {});
   const effectCtx = { spellSuccessBonus: 0, basicSpellDiscount: 0, advancedSpellDiscount: 0, spellRangeBonus: 0, spellMax: 0 };
-  db.all('SELECT id, label, effects FROM infrastructure_properties', [], (err, properties) => {
+  const buildings = safeParse(seigneurie.buildings, {});
+  db.all(`SELECT id, label, effects, 0 AS is_building FROM infrastructure_properties
+    UNION ALL SELECT id, label, effects, 1 AS is_building FROM building_properties`, [], (err, properties) => {
     if (err) return callback(err);
     (properties || []).forEach(property => {
       const entry = infrastructures[property.id] || infrastructures[String(property.id)] || 0;
-      const count = typeof entry === 'object' ? (entry.built || 0) : entry;
+      const count = property.is_building ? (buildings[property.id]?.active || 0)
+        : typeof entry === 'object' ? (entry.built || 0) : entry;
       if (!count) return;
       safeParse(property.effects, []).forEach(definition => {
         applySpellModifier(effectCtx, definition, count, property.label || property.type);
@@ -2874,7 +2914,7 @@ function getAvailableSpellTargets(seigneurie, range, callback) {
 
 app.get('/api/spell_targets', (req, res) => {
   if (!req.session.user) return res.status(401).json({ error: 'Non autorisé' });
-  getSeigneurie(req, 'seigneuries.id, seigneuries.baronnie_id, seigneuries.infrastructures', (err, seigneurie) => {
+  getSeigneurie(req, 'seigneuries.id, seigneuries.baronnie_id, seigneuries.buildings, seigneuries.infrastructures', (err, seigneurie) => {
     if (err) return handleError(res, err);
     if (!seigneurie) return res.status(400).json({ error: 'Seigneurie introuvable' });
     getSpellEffectContext(seigneurie, (effectsErr, effectCtx) => {
@@ -3159,6 +3199,14 @@ function checkTagRestrictions(db, buildings, infrastructures, tagConds, cb) {
   });
 }
 
+async function countTradeLinks(database, baronyId) {
+  if (!baronyId) return { land: 0, naval: 0 };
+  return getSql(database, `SELECT
+    (SELECT COUNT(*) FROM trade_routes WHERE barony_id_1=? OR barony_id_2=?) AS land,
+    (SELECT COUNT(*) FROM trade_lines WHERE barony_id_1=? OR barony_id_2=?) AS naval`,
+  [baronyId, baronyId, baronyId, baronyId]);
+}
+
 function canConstruct(db, srow, id, qty, cb){
   db.get('SELECT * FROM building_properties WHERE id=?', [id], (err, bprops) => {
     if (err) return cb(err);
@@ -3223,6 +3271,19 @@ function canConstruct(db, srow, id, qty, cb){
       }
       validateRequirements();
       function validateRequirements() {
+        const requirements = Object.entries(infraReq.trade_links || {});
+        if (!requirements.length) return validateOtherRequirements();
+        countTradeLinks(db, srow.baronnie_id).then(counts => {
+          for (const [kind, minimum] of requirements) {
+            const current = tradeLinkCount(counts, kind);
+            if (!(current >= minimum)) {
+              return cb(Object.assign(new Error(tradeLinkLabels[kind] + ' : ' + current + ' sur ' + minimum + ' requises.'), { status: 400 }));
+            }
+          }
+          validateOtherRequirements();
+        }, cb);
+      }
+      function validateOtherRequirements() {
       if (infraReq.buildings) {
         for (const [bid, count] of Object.entries(infraReq.buildings)) {
           const builtCount = buildings[bid] ? (buildings[bid].built || 0) : 0;
@@ -3624,7 +3685,7 @@ app.post('/api/building/destroy', async (req, res) => {
     handleError(res, error);
   }
 });
-async function runInfrastructureAction(req, res, action) {
+async function runConstructionAction(req, res, action, building = false) {
   if (!req.session.user) return res.status(401).json({ error: 'Non autorisé.' });
   const { destroyInfrastructure, assignInfrastructureWorkers, useInfrastructureProduction } = require('./services/infrastructureActionService');
   const actor = { id: req.session.user.id, isAdminActive: !!isAdminActive(req.session.user) };
@@ -3634,10 +3695,10 @@ async function runInfrastructureAction(req, res, action) {
     let result;
     if (action === 'destroy') result = await destroyInfrastructure({ dbPath: DATABASE_PATH, actor, playerId, infrastructureId: body.id });
     else if (action === 'assign_workers') result = await assignInfrastructureWorkers({
-      dbPath: DATABASE_PATH, actor, playerId, infrastructureId: body.id, effectIndex: body.index, quantity: body.quantity
+      dbPath: DATABASE_PATH, actor, playerId, infrastructureId: body.id, effectIndex: body.index, quantity: body.quantity, building
     });
     else result = await useInfrastructureProduction({
-      dbPath: DATABASE_PATH, actor, playerId, infrastructureId: body.id, effectIndex: body.index, quantity: body.quantity
+      dbPath: DATABASE_PATH, actor, playerId, infrastructureId: body.id, effectIndex: body.index, quantity: body.quantity, building
     });
     return res.json(result);
   } catch (error) {
@@ -3646,9 +3707,11 @@ async function runInfrastructureAction(req, res, action) {
   }
 }
 
-app.post('/api/infrastructure/destroy', (req, res) => runInfrastructureAction(req, res, 'destroy'));
-app.post('/api/infrastructure/instant_production', (req, res) => runInfrastructureAction(req, res, 'instant_production'));
-app.post('/api/infrastructure/assign_workers', (req, res) => runInfrastructureAction(req, res, 'assign_workers'));
+app.post('/api/infrastructure/destroy', (req, res) => runConstructionAction(req, res, 'destroy'));
+app.post('/api/infrastructure/instant_production', (req, res) => runConstructionAction(req, res, 'instant_production'));
+app.post('/api/infrastructure/assign_workers', (req, res) => runConstructionAction(req, res, 'assign_workers'));
+app.post('/api/building/instant_production', (req, res) => runConstructionAction(req, res, 'instant_production', true));
+app.post('/api/building/assign_workers', (req, res) => runConstructionAction(req, res, 'assign_workers', true));
 app.get('/api/canonical_lands', list('canonical_lands'));
 app.post('/api/canonical_lands', create('canonical_lands',['barony_id','canonical_barony_id']));
 app.delete('/api/canonical_lands', (req, res) => {
@@ -3743,47 +3806,29 @@ app.post('/api/send_transaction', (req, res) => {
   } catch (error) {
     return res.status(error.status || 400).json({ error: error.message || 'Données invalides' });
   }
-  getSeigneurie(req, 'seigneuries.id, seigneuries.baronnie_id, seigneuries.inventaire_id, seigneuries.buildings, seigneuries.infrastructures, seigneuries.land_transactions, seigneuries.naval_transactions, seigneuries.update_year, seigneuries.update_number', (err, srow) => {
+  getSeigneurie(req, 'seigneuries.id, seigneuries.baronnie_id, seigneuries.inventaire_id, seigneuries.update_year, seigneuries.update_number', (err, srow) => {
     if (err) return handleError(res, err);
     if (!srow) return res.status(400).json({ error: 'Seigneurie introuvable' });
     const seigneurieId = srow.id;
-    const infrastructures = safeParse(srow.infrastructures, {});
-    const count = txType === 'naval' ? (srow.naval_transactions || 0) : (srow.land_transactions || 0);
-    db.all('SELECT id, label, effects, restrictions FROM infrastructure_properties', [], (err2, iprops) => {
-      if (err2) return handleError(res, err2);
-      const applyBarony = cb => {
-        if (!srow.baronnie_id) return cb(null);
-        db.get('SELECT effects FROM barony_properties WHERE barony_id=?', [srow.baronnie_id], (err3, bprops) => {
-          if (err3) return handleError(res, err3);
-          cb(bprops);
-        });
-      };
-      applyBarony(baronyProperties => {
-        const max = tradeCapacity(infrastructures, iprops || [], baronyProperties)[txType];
-        if (count >= max) return res.status(400).json({ error: max ? 'Limite de transactions atteinte' : 'Aucun transport commercial disponible : construisez une caravane avec son marché, ou un navire marchand avec son port.' });
-        return db.get(`SELECT seigneuries.id, seigneurs.user_id as user_id FROM seigneuries JOIN seigneurs ON seigneurs.id=seigneuries.seigneur_id WHERE seigneuries.baronnie_id=?`, [targetBaronyId], (err4, dest) => {
-          if (err4) return handleError(res, err4);
-          if (!dest) return res.status(400).json({ error: 'Destination invalide' });
-          createTradeTransactionAtomically(DATABASE_PATH, {
-            seigneurieId,
-            inventoryId: srow.inventaire_id,
-            startBaronyId: srow.baronnie_id,
-            targetBaronyId,
-            resources,
-            type: txType,
-            maxTransactions: max,
-            originUpdate: normalizeSeigneurieUpdate(srow),
-            destinationId: dest.id,
-            reason
-          }).then(transactionId => {
-            const message = `Vous avez reçu une ${txType === 'naval' ? 'cargaison' : 'caravane'} de ressources.`;
-            sendNotification(db, dest.user_id, message, `/gestion.html?transactionId=${transactionId}`, () => res.json({ ok: true }));
-          }).catch(error => {
-            if (error.status) return res.status(error.status).json({ error: error.message });
-            handleError(res, error);
-          });
-        });
-
+    return db.get(`SELECT seigneuries.id, seigneurs.user_id as user_id FROM seigneuries JOIN seigneurs ON seigneurs.id=seigneuries.seigneur_id WHERE seigneuries.baronnie_id=?`, [targetBaronyId], (err4, dest) => {
+      if (err4) return handleError(res, err4);
+      if (!dest) return res.status(400).json({ error: 'Destination invalide' });
+      createTradeTransactionAtomically(DATABASE_PATH, {
+        seigneurieId,
+        inventoryId: srow.inventaire_id,
+        startBaronyId: srow.baronnie_id,
+        targetBaronyId,
+        resources,
+        type: txType,
+        originUpdate: normalizeSeigneurieUpdate(srow),
+        destinationId: dest.id,
+        reason
+      }).then(transactionId => {
+        const message = `Vous avez reçu une ${txType === 'naval' ? 'cargaison' : 'caravane'} de ressources.`;
+        sendNotification(db, dest.user_id, message, `/gestion.html?transactionId=${transactionId}`, () => res.json({ ok: true }));
+      }).catch(error => {
+        if (error.status) return res.status(error.status).json({ error: error.message });
+        handleError(res, error);
       });
     });
   });

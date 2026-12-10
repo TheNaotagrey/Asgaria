@@ -1,4 +1,5 @@
 const sqlite3 = require('sqlite3');
+const { allSql } = require('./sqliteTransaction');
 const { tradeCapacity } = require('./gameRules');
 const { recordTradeMessage } = require('../services/tradeMessagingService');
 const { resolvePlayer, linkInfluenceQuote, debitInfluence } = require('../services/influenceService');
@@ -60,11 +61,13 @@ async function createTradeTransactionAtomically(databasePath, transaction) {
     if (!link && !neighbor) throw clientError('Aucune liaison commerciale valide vers cette destination');
 
     // Re-read the transport and its prerequisites under the same lock as the debit.
-    const player = await getSql(database, 'SELECT infrastructures FROM players WHERE id=?', [seigneurieId]);
+    const player = await getSql(database, 'SELECT * FROM players WHERE id=?', [seigneurieId]);
     if (!player) throw clientError('Joueur introuvable');
     const properties = await new Promise((resolve, reject) => database.all('SELECT * FROM infrastructure_properties', [], (error, rows) => error ? reject(error) : resolve(rows)));
     const barony = await getSql(database, 'SELECT effects FROM barony_properties WHERE barony_id=?', [startBaronyId]);
-    const maxTransactions = tradeCapacity(player.infrastructures, properties, barony)[type];
+    const buildingProperties = player.buildings && player.buildings !== '{}'
+      ? await allSql(database, 'SELECT id, effects FROM building_properties') : [];
+    const maxTransactions = tradeCapacity(player.infrastructures, properties, barony, player.buildings, buildingProperties)[type];
     if (!(maxTransactions > 0)) throw clientError('Aucun transport commercial disponible avec ses infrastructures requises.');
 
     const fields = Object.keys(resources);

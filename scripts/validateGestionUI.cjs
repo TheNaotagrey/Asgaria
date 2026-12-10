@@ -9,7 +9,7 @@ const root = path.resolve(__dirname, '..');
 const output = path.resolve(process.env.UI_SCREENSHOT_DIR || path.join(root, 'artifacts', 'gestion-ui'));
 const state = {
   seigneurie: { id: 1, type: 'seigneur', population: 100, tax_rate: 5, beginner_protection: 1 },
-  inventaire: { or_: 500, vivres: 50, points_magique: 1990, hommes_darmes: 10 },
+  inventaire: { or_: 500, pierre: 1234567890, vivres: 50, points_magique: 1990, hommes_darmes: 10 },
   barony: { id: 1, name: 'Valmont', kingdom_name: 'Asgaria', duchy_name: 'Monts', county_name: 'Val' },
   seigneur: { name: 'Louis de Valmont', player_name:'Propriétaire Valmont', religion_name: 'Foi ancienne', overlord_name: 'Duc des Monts' },
   employment: { employed: 30, slaves: 0 }, idh: 8,
@@ -118,8 +118,8 @@ const server = http.createServer((req, res) => {
       await page.locator('.update-preview summary').click();
       assert.equal((await page.locator('#popAndTx').boundingBox()).y, before.y);
       await page.screenshot({ path: path.join(output, `${summaryPrefix}-${width}-ferme.png`), fullPage: true });
-      const boxes = await page.locator('#resourceTables > div > table').evaluateAll(tables => tables.map(table => {
-        const r = table.getBoundingClientRect();
+      const boxes = await page.locator('#resourceTables > div').evaluateAll(containers => containers.map(container => {
+        const r = container.getBoundingClientRect();
         return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
       }));
       for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
@@ -197,6 +197,38 @@ const server = http.createServer((req, res) => {
           if (tab === 'magie') {
             assert.equal(await page.locator('.cast-spell').count(), 1);
             assert.match(await page.locator('#spellTargetSelect').innerText(), /Valmont/);
+          }
+          if (tab === 'sommaire' || tab === 'ost') {
+            const stocks = page.locator(`#tab-${tab} .resource-stock-table`);
+            assert.equal(await stocks.count(), tab === 'sommaire' ? 3 : 1);
+            for (const table of await stocks.all()) {
+              assert.equal(await table.evaluate(el => getComputedStyle(el).tableLayout), 'auto');
+              assert.equal(await table.evaluate(el => getComputedStyle(el.rows[1].cells[0]).whiteSpace), 'nowrap');
+              const quantities = table.locator('.resource-input');
+              assert.equal(await quantities.count() > 0, admin);
+              if (admin) {
+                assert.equal(await quantities.first().isEditable(), true);
+                const clippedQuantities = await quantities.evaluateAll(inputs => {
+                  const ctx = document.createElement('canvas').getContext('2d');
+                  return inputs.filter(input => {
+                    const style = getComputedStyle(input);
+                    ctx.font = style.font;
+                    const textWidth = ctx.measureText(input.value).width;
+                    return input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) < textWidth + 16;
+                  }).map(input => input.dataset.key);
+                });
+                assert.deepEqual(clippedQuantities, [], `Quantities clipped in ${tab} at ${width}px`);
+              }
+              assert.equal(await table.evaluate(el => {
+                const container = el.parentElement;
+                if (container.scrollWidth <= container.clientWidth) return true;
+                const previousScroll = container.scrollLeft;
+                container.scrollLeft = container.scrollWidth;
+                const reachable = el.getBoundingClientRect().right <= container.getBoundingClientRect().right + 1;
+                container.scrollLeft = previousScroll;
+                return reachable;
+              }), true, `Stock columns inaccessible in ${tab} at ${width}px`);
+            }
           }
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${tab} overflows in ${admin ? 'admin' : 'player'} at ${width}`);
           const overflowingControls = await page.locator(`#tab-${tab} .admin-table :is(input,select)`).evaluateAll(controls => controls.filter(control => {
