@@ -68,17 +68,17 @@
       }
 
       const width = Math.floor(right - left);
-      // Show the extra scrollbar only while the table extends past the visible area.
+      // Keep the floating bar until the scroller's native bar is fully in view.
       if (!scroller || visibleBars.has(scroller) || width <= 0 ||
-          scrollbarBottom <= outerBottom + 1 || bounds.bottom <= bottom ||
-          bottom - Math.max(top, bounds.top) < 32) continue;
+          scrollbarBottom <= outerBottom || bounds.top >= bottom ||
+          scrollbarBottom <= top) continue;
 
       visibleBars.add(scroller);
       const control = bars.get(scroller) || createBar(scroller);
       const { bar, track } = control;
       bars.set(scroller, control);
       bar.style.left = `${left}px`;
-      bar.style.bottom = `${document.documentElement.clientHeight - bottom}px`;
+      bar.style.bottom = `${document.documentElement.clientHeight - outerBottom}px`;
       bar.style.width = `${width}px`;
       track.style.width = `${width + scroller.scrollWidth - scroller.clientWidth}px`;
       mirrorScroll(scroller, control);

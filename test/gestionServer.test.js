@@ -148,6 +148,16 @@ test('le serveur valide construction, taxe, période, relevé et confidentialit�
     assert.notEqual(nonAdminList.status, 200);
     const adminLogin = await request(port, 'POST', '/api/login', { email: 'admin@test.invalid', password: 'mot-de-passe' });
     assert.equal(adminLogin.status, 200);
+    for (const page of ['/admin.html', '/gestion.html']) {
+      const html = await request(port, 'GET', page, undefined, adminLogin.cookie);
+      assert.equal(html.status, 200, page);
+      const script = html.data.match(/<script src="([^"]*\btableScrollbar\.js)"/);
+      assert.ok(script, `Script de défilement absent de ${page}`);
+      const scriptPath = new URL(script[1], `http://localhost${page}`).pathname;
+      const scriptResponse = await request(port, 'GET', scriptPath);
+      assert.equal(scriptResponse.status, 200, scriptPath);
+      assert.match(scriptResponse.headers['content-type'], /javascript/);
+    }
     assert.equal((await request(port, 'GET', '/api/auction_house')).status, 401);
     const auctionStatus = await request(port, 'GET', '/api/auction_house', undefined, cookie);
     assert.equal(auctionStatus.status, 200);

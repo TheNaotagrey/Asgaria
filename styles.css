@@ -587,9 +587,10 @@ main {
 .admin-page .admin-table button {
   white-space: nowrap;
 }
-.admin-page :is(#tableBuildingProps, #tableInfraProps) {
+.admin-page .catalog-scroll {
   overflow-x: auto;
 }
+.catalog-scroll > div > .admin-table { margin-bottom: 0; }
 .table-scrollbar {
   position: fixed;
   z-index: 4;
@@ -599,6 +600,13 @@ main {
   scrollbar-color: #687d99 #e6ebf3;
 }
 .table-scrollbar > div { height: 1px; }
+.catalog-scroll::-webkit-scrollbar { height: 15px; }
+.catalog-scroll::-webkit-scrollbar-track { background: #e6ebf3; }
+.catalog-scroll::-webkit-scrollbar-thumb {
+  background: #687d99;
+  border: 2px solid #e6ebf3;
+  border-radius: 8px;
+}
 .admin-page .admin-table :is(textarea, .multiselect, .cost-editor) {
   max-width: 100%;
   box-sizing: border-box;
