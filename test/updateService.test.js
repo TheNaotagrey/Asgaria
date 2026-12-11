@@ -127,7 +127,8 @@ async function databaseFixture() {
     CREATE TABLE barony_properties (barony_id INTEGER, effects TEXT);
     CREATE TABLE update_policy (id INTEGER PRIMARY KEY, value TEXT);
     CREATE TABLE trade_transactions (id INTEGER PRIMARY KEY, destination_id INTEGER, origin_update_year INTEGER,
-      origin_update_number INTEGER, resources TEXT, state TEXT, received INTEGER DEFAULT 0);
+      origin_update_number INTEGER, resources TEXT, state TEXT, received INTEGER DEFAULT 0,
+      received_at TEXT, received_update_year INTEGER, received_update_number INTEGER);
     CREATE TABLE transactions (id INTEGER PRIMARY KEY, seigneurie_id INTEGER, resource TEXT, amount INTEGER);
     CREATE TABLE player_update_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER,
       initiated_by_user_id INTEGER, from_year INTEGER, from_number INTEGER,

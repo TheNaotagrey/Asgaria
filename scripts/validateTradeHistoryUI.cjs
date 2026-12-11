@@ -57,7 +57,7 @@ app.use(express.static(root));
       await page.waitForFunction(() => document.querySelectorAll('#tradeHistoryTable tbody tr').length === 50);
       assert.equal(queries[0].seigneurie_id, mode ? '1' : undefined);
       const text = await page.locator('#tradeHistoryTable').innerText();
-      for (const label of ['En attente de décision', 'Acceptée — en attente de réception', 'Réception effectuée', 'Refusée — ressources à récupérer', 'Refusée — ressources retournées']) assert.ok(text.includes(label), label);
+      for (const label of ['En attente de réception', 'Réception effectuée', 'Refusée — ressources à récupérer', 'Refusée — ressources retournées']) assert.ok(text.includes(label), label);
       const outgoing = page.locator('.trade-history-direction.outgoing').first();
       const incoming = page.locator('.trade-history-direction.incoming').first();
       assert.equal(await outgoing.locator('svg path').getAttribute('d'), 'M4 12h16M13 5l7 7-7 7');

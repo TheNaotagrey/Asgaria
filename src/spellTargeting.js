@@ -12,7 +12,7 @@ function findSpellTargets({ originSeigneurieId, originBaronyId, range, targets, 
       return { ...target, distance };
     })
     .filter(Boolean)
-    .sort((left, right) => left.distance - right.distance || String(left.barony_name || '').localeCompare(String(right.barony_name || ''), 'fr'));
+    .sort((left, right) => left.distance - right.distance || Number(left.baronnie_id) - Number(right.baronnie_id));
 }
 
 module.exports = { findSpellTargets };

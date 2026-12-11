@@ -206,8 +206,9 @@ const defaultDeleteConfig = (entityLabel, nameField = 'name') => ({
   }
 });
 
-const spellFields = ['label','type','costs','effects','description'];
+const spellFields = ['label','type','costs','learning_costs','effects','description'];
 const spellLabels = {
+  learning_costs: "Coûts d’apprentissage",
   label:'Nom',
   type:'Type',
   costs:'Coûts',
@@ -1518,6 +1519,15 @@ function openInstantProductionPopup(initial, onSave) {
   popup.appendChild(resDiv);
   popup.appendChild(amtDiv);
   popup.appendChild(usesDiv);
+  const lifetimeLabel = document.createElement('label');
+  lifetimeLabel.textContent = 'Maximum à vie ';
+  const lifetimeInput = document.createElement('input');
+  lifetimeInput.type = 'number';
+  lifetimeInput.min = '1';
+  lifetimeInput.value = initial.lifetime_max ?? '';
+  lifetimeInput.title = 'Quantité totale produite. Laissez vide pour une production illimitée.';
+  lifetimeLabel.appendChild(lifetimeInput);
+  popup.appendChild(lifetimeLabel);
   popup.appendChild(perDiv);
   const groupLabel = document.createElement('label');
   groupLabel.textContent = 'Groupe de recettes exclusives ';
@@ -1546,6 +1556,7 @@ function openInstantProductionPopup(initial, onSave) {
 
   cancelBtn.addEventListener('click', () => overlay.remove());
   saveBtn.addEventListener('click', () => {
+    if (!lifetimeInput.reportValidity()) return;
     let costs = {};
     try {
       costs = JSON.parse(costEditor.getValue() || '{}');
@@ -1557,6 +1568,7 @@ function openInstantProductionPopup(initial, onSave) {
       amount: parseInt(amtInput.value, 10) || 0,
       uses_per_month: parseInt(usesInput.value, 10) || 0,
       per_building: perInput.checked,
+      ...(lifetimeInput.value ? { lifetime_max: Number(lifetimeInput.value) } : {}),
       ...(groupInput.value.trim() || initial.exclusive_group != null
         ? { exclusive_group: groupInput.value.trim() } : {}),
       costs,
@@ -1927,6 +1939,7 @@ function makeEffectsInput(val, effectContext){
       {id:'spell_advanced_discount', name:'Réduc. sort avancé'},
       {id:'spell_range', name:'Portée des sorts'},
       {id:'spell_max_per_month', name:'Sorts max/mois'},
+      {id:'advanced_spell_max', name:'Places de sorts avancés'},
       {id:'land_transaction_max_per_month', name:'Transactions terrestres max/mois'},
       {id:'naval_transaction_max_per_month', name:'Transactions navales max/mois'},
       ...Object.entries(AuctionRules.effectLabels).map(([id, name]) => ({
@@ -1989,7 +2002,8 @@ function makeEffectsInput(val, effectContext){
             const costCount = d.costs ? Object.keys(d.costs).length : 0;
             const usesTxt = d.uses_per_month ? `, ${d.uses_per_month}/mois${d.per_building === false ? ' total' : '/bât'}` : '';
             summarySpan.textContent = `${d.amount} ${resObj ? resObj.name : d.resource}` +
-              usesTxt + (d.exclusive_group ? ', groupe : ' + d.exclusive_group : '') +
+              usesTxt + (d.lifetime_max == null ? '' : `, maximum à vie : ${d.lifetime_max}`) +
+              (d.exclusive_group ? ', groupe : ' + d.exclusive_group : '') +
               (costCount ? `, coûts: ${costCount}` : '');
           }
         }else if(typeSel.value === 'variable_workers'){
@@ -2094,7 +2108,7 @@ function makeEffectsInput(val, effectContext){
         qty.placeholder = typeSel.value.endsWith('_discount') ? 'Points de pourcentage' : 'Quantité';
         qty.value = data.amount ?? '';
         return;
-      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month','land_transaction_max_per_month','naval_transaction_max_per_month'].includes(typeSel.value)){
+      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month','advanced_spell_max','land_transaction_max_per_month','naval_transaction_max_per_month'].includes(typeSel.value)){
         qty.style.display = '';
       }else if(typeSel.value === 'unlock_page'){
         pageSel.style.display = '';
@@ -2161,6 +2175,7 @@ function makeEffectsInput(val, effectContext){
             uses_per_month: data.uses_per_month || 0,
             per_building: data.per_building !== false,
             ...(data.exclusive_group != null ? { exclusive_group: data.exclusive_group } : {}),
+            ...(data.lifetime_max != null ? { lifetime_max: data.lifetime_max } : {}),
             costs: data.costs || {}
           });
         }
@@ -2191,7 +2206,7 @@ function makeEffectsInput(val, effectContext){
       }else if(Object.prototype.hasOwnProperty.call(AuctionRules.effectLabels, type)){
         const amount = Number(rw.querySelector('input[data-role="qty"]').value);
         res.push({ type, amount });
-      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month','land_transaction_max_per_month','naval_transaction_max_per_month'].includes(type)){
+      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month','advanced_spell_max','land_transaction_max_per_month','naval_transaction_max_per_month'].includes(type)){
         const amt = parseInt(rw.querySelector('input[data-role="qty"]').value,10);
         if(type && !isNaN(amt)){
           res.push({ type, amount: amt });
@@ -2378,7 +2393,7 @@ function renderTable(container, rows, opts){
     if (opts.endpoint === 'infrastructure_properties' && field === 'revolt_destructible' && (val == null || val === '')) val = 1;
     if (opts.endpoint === 'seigneuries' && field === 'type' && !val) val = 'seigneur';
     if (field === 'rank_costs') return createRankCostEditor(val);
-    if (field === 'costs' || field === 'production_costs') return createCostEditor(val, opts.costResources);
+    if (field === 'costs' || field === 'production_costs' || field === 'learning_costs') return createCostEditor(val, opts.costResources);
     if(field === 'absolute_restrictions'){
       const container = document.createElement('div');
       const list = document.createElement('div');

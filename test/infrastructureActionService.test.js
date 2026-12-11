@@ -5,7 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const sqlite3 = require('sqlite3');
 const { inventaireFields } = require('../transactions');
-const { getSql, withImmediateTransaction } = require('../src/sqliteTransaction');
+const { resetMonthlyUses } = require('../src/gameRules');
+const { getSql, runSql, withImmediateTransaction } = require('../src/sqliteTransaction');
 const {
   destroyInfrastructure, assignInfrastructureWorkers, useInfrastructureProduction
 } = require('../services/infrastructureActionService');
@@ -122,5 +123,51 @@ test('affecter zéro travailleur reste refusé pour une infrastructure non const
   try {
     await assert.rejects(assignInfrastructureWorkers({ dbPath: db.dbPath, actor, infrastructureId: 7, effectIndex: 0, quantity: 0 }),
       /infrastructure n’est pas construite/);
+  } finally { db.cleanup(); }
+});
+
+test('le maximum à vie compte les unités produites et survit au renouvellement mensuel', async () => {
+  const effects = [{ type: 'instant_production', resource: 'vivres', amount: 2, uses_per_month: 2, lifetime_max: 5 }];
+  const db = await fixture({ infrastructures: { 7: { built: 1, effect_0_remaining: 2 } }, effects });
+  const args = { dbPath: db.dbPath, actor, infrastructureId: 7 };
+  const produce = quantity => useInfrastructureProduction({ ...args, effectIndex: 0, quantity });
+  try {
+    const first = await produce(2);
+    assert.equal(first.infrastructures[7].effect_0_lifetime_produced, 4);
+    const renewed = resetMonthlyUses(first.infrastructures, [{ id: 7, effects }]);
+    await withImmediateTransaction(db.dbPath, sql => runSql(sql, 'UPDATE players SET infrastructures=? WHERE id=1', [JSON.stringify(renewed)]));
+    await assert.rejects(produce(1), /plafond de production à vie/);
+    await destroyInfrastructure(args);
+    await withImmediateTransaction(db.dbPath, async sql => {
+      assert.equal(JSON.parse((await getSql(sql, 'SELECT infrastructures FROM players WHERE id=1')).infrastructures)[7], undefined);
+      await runSql(sql, 'UPDATE players SET infrastructures=? WHERE id=1', ['{"7":{"built":1,"effect_0_remaining":2}}']);
+    });
+    assert.equal((await produce(1)).infrastructures[7].effect_0_lifetime_produced, 2);
+  } finally { db.cleanup(); }
+});
+
+test('chaque exemplaire de Forge choisit sa recette et conserve les utilisations partielles', async () => {
+  const effects = [
+    { type: 'instant_production', resource: 'armureries', amount: 1, uses_per_month: 10, exclusive_group: 'forge' },
+    { type: 'instant_production', resource: 'trebuchets', amount: 1, uses_per_month: 1, exclusive_group: 'forge' }
+  ];
+  const db = await fixture({ effects, infrastructures: { 7: {
+    built: 3, effect_0_remaining: 29, effect_1_remaining: 3,
+    production_choices: { forge: { resource: 'armureries', spent: 1 } }
+  } } });
+  const produce = (effectIndex, quantity) =>
+    useInfrastructureProduction({ dbPath: db.dbPath, actor, infrastructureId: 7, effectIndex, quantity });
+  try {
+    const attempts = await Promise.allSettled([produce(1, 2), produce(0, 10)]);
+    assert.equal(attempts.filter(attempt => attempt.status === 'fulfilled').length, 1);
+    if (attempts[0].status === 'rejected') {
+      const result = await produce(1, 1);
+      assert.equal(result.inventaire.trebuchets, 1);
+      await assert.rejects(produce(0, 10), /Utilisations insuffisantes/);
+    } else {
+      const result = await produce(0, 9);
+      assert.equal(result.inventaire.armureries, 9);
+      await assert.rejects(produce(1, 1), /Aucun exemplaire/);
+    }
   } finally { db.cleanup(); }
 });

@@ -61,17 +61,12 @@ class BuildingProductionEffect extends Effect {
     ctx.production[res] = (ctx.production[res] || 0) + added;
     if (!ctx.productionDetails[res]) ctx.productionDetails[res] = [];
     const arr = ctx.productionDetails[res];
-    const buildLabel = bp.label || bp.type;
-    const existing = arr.find(d => d.label === buildLabel);
-    if (existing) {
-      existing.amount += added;
-    } else {
-      arr.push({ label: buildLabel, amount: added, source: active });
-    }
+    const detail = { label, building: bp.label || bp.type, amount: added, source: count };
+    ctx.productionDetails[res].push(detail);
     if (ctx.currentInfraId) {
       if (!ctx.infraProductionByInfra) ctx.infraProductionByInfra = {};
       if (!ctx.infraProductionByInfra[ctx.currentInfraId]) ctx.infraProductionByInfra[ctx.currentInfraId] = [];
-      ctx.infraProductionByInfra[ctx.currentInfraId].push({ resource: res, amount: added, label: buildLabel, source: active });
+      ctx.infraProductionByInfra[ctx.currentInfraId].push({ ...detail, resource: res });
     }
   }
 }

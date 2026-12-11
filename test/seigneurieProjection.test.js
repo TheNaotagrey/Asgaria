@@ -40,3 +40,19 @@ test('les esclaves réduisent une seule fois la population employée', () => {
   input.inventory.esclaves = 12;
   assert.equal(calculateProjection(input).employment.employed, 0);
 });
+
+test('le bonus du troupeau est attribué aux champs actifs sans masquer sa production propre', () => {
+  const buildingProperties = [
+    { id: 1, label: 'Champ', produces: 'vivres', production: 75 },
+    { id: 2, label: 'Troupeau de bétail', produces: 'vivres', production: 10,
+      effects: '[{"type":"building_production","building":"1","amount":5}]' }
+  ];
+  const player = { buildings: { 1: { built: 3, active: 2 }, 2: { built: 2, active: 1 } } };
+  const result = calculateProjection({ player, buildingProperties });
+  assert.equal(result.production.vivres, 170);
+  assert.equal(result.buildingProductionBonus[1], 5);
+  assert.deepEqual(result.productionDetails.vivres.filter(detail => detail.building).map(({ label, building, amount }) =>
+    [label, building, amount]), [['Troupeau de bétail', 'Champ', 10]]);
+  player.buildings[2].active = 0;
+  assert.equal(calculateProjection({ player, buildingProperties }).production.vivres, 150);
+});

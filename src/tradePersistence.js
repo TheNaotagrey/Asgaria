@@ -1,5 +1,8 @@
 const sqlite3 = require('sqlite3');
 const { allSql } = require('./sqliteTransaction');
+const { inventaireFields } = require('../transactions');
+const { calculateProjection } = require('./seigneurieProjection');
+const { normalizeUpdatePosition, compareUpdatePositions } = require('./updateCycle');
 const { tradeCapacity } = require('./gameRules');
 const { recordTradeMessage } = require('../services/tradeMessagingService');
 const { resolvePlayer, linkInfluenceQuote, debitInfluence } = require('../services/influenceService');
@@ -45,10 +48,49 @@ function tradeLinkTableFor(type) {
   return type === 'naval' ? 'trade_lines' : 'trade_routes';
 }
 
+async function countTradeLinks(database, baronyId) {
+  if (!baronyId) return { land: 0, naval: 0 };
+  return getSql(database, `SELECT
+    (SELECT COUNT(*) FROM trade_routes WHERE barony_id_1=? OR barony_id_2=?) AS land,
+    (SELECT COUNT(*) FROM trade_lines WHERE barony_id_1=? OR barony_id_2=?) AS naval`,
+  [baronyId, baronyId, baronyId, baronyId]);
+}
+
+async function receiveTrade(database, playerId, period, capacities, inventory, now, tradeId = null) {
+  const received = {};
+  const overflow = {};
+  const rows = await allSql(database,
+    "SELECT * FROM trade_transactions WHERE destination_id=? AND state='Approuvée' AND COALESCE(received,0)=0 AND (? IS NULL OR id=?) ORDER BY id",
+    [playerId, tradeId, tradeId]);
+  for (const row of rows) {
+    const origin = normalizeUpdatePosition({ year: Number(row.origin_update_year), number: Number(row.origin_update_number) }, now);
+    if (!Number.isInteger(origin.year) || !Number.isInteger(origin.number) ||
+        origin.number < 1 || origin.number > 10 || compareUpdatePositions(period, origin) < 0) continue;
+    const resources = JSON.parse(row.resources || '{}');
+    for (const [resource, rawAmount] of Object.entries(resources)) {
+      const amount = parseInt(rawAmount, 10) || 0;
+      if (!inventaireFields.includes(resource) || amount <= 0) continue;
+      const current = Number(inventory[resource]) || 0;
+      const cap = capacities[resource];
+      const granted = typeof cap === 'number' ? Math.min(amount, Math.max(cap - current, 0)) : amount;
+      if (granted < amount) overflow[resource] = (overflow[resource] || 0) + amount - granted;
+      if (!granted) continue;
+      await runSql(database, `UPDATE inventaire SET ${resource}=${resource}+? WHERE id=?`, [granted, inventory.id]);
+      await runSql(database, 'INSERT INTO transactions (seigneurie_id,resource,amount) VALUES (?,?,?)', [playerId, resource, granted]);
+      inventory[resource] = current + granted;
+      received[resource] = (received[resource] || 0) + granted;
+    }
+    await runSql(database, `UPDATE trade_transactions SET received=1,
+      received_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), received_update_year=?, received_update_number=? WHERE id=?`,
+    [period.year, period.number, row.id]);
+  }
+  return { received, overflow };
+}
+
 async function createTradeTransactionAtomically(databasePath, transaction) {
   const {
     seigneurieId, inventoryId, startBaronyId, targetBaronyId,
-    resources, type, originUpdate, destinationId, reason
+    resources, type, destinationId, reason
   } = transaction;
   return withTransaction(databasePath, async database => {
     const table = tradeLinkTableFor(type);
@@ -62,7 +104,12 @@ async function createTradeTransactionAtomically(databasePath, transaction) {
 
     // Re-read the transport and its prerequisites under the same lock as the debit.
     const player = await getSql(database, 'SELECT * FROM players WHERE id=?', [seigneurieId]);
-    if (!player) throw clientError('Joueur introuvable');
+    if (!player || player.inventaire_id !== inventoryId) throw clientError('Inventaire expéditeur introuvable.');
+    const destination = await getSql(database, 'SELECT * FROM seigneuries WHERE id=? AND baronnie_id=?', [destinationId, targetBaronyId]);
+    const origin = await getSql(database, 'SELECT 1 FROM seigneuries_info WHERE player_id=? AND baronnie_id=?', [seigneurieId, startBaronyId]);
+    if (!destination || !origin) throw clientError('La seigneurie de départ ou de destination a changé.');
+    const originUpdate = normalizeUpdatePosition({ year: player.update_year, number: player.update_number });
+    const destinationUpdate = normalizeUpdatePosition({ year: destination.update_year, number: destination.update_number });
     const properties = await new Promise((resolve, reject) => database.all('SELECT * FROM infrastructure_properties', [], (error, rows) => error ? reject(error) : resolve(rows)));
     const barony = await getSql(database, 'SELECT effects FROM barony_properties WHERE barony_id=?', [startBaronyId]);
     const buildingProperties = player.buildings && player.buildings !== '{}'
@@ -89,7 +136,19 @@ async function createTradeTransactionAtomically(databasePath, transaction) {
     }
     const created = await runSql(database,
       "INSERT INTO trade_transactions (origin_id, destination_id, origin_update_year, origin_update_number, resources, type, state, reason, created_at) VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-      [seigneurieId, destinationId, originUpdate.year, originUpdate.number, JSON.stringify(resources), type, 'En Attente', reason]);
+      [seigneurieId, destinationId, originUpdate.year, originUpdate.number, JSON.stringify(resources), type, 'Approuvée', reason]);
+    if (compareUpdatePositions(destinationUpdate, originUpdate) >= 0) {
+      const inventory = await getSql(database, 'SELECT * FROM inventaire WHERE id=?', [destination.inventaire_id]);
+      if (!inventory) throw clientError('Inventaire destinataire introuvable.');
+      const [destinationBuildings, destinationBarony] = await Promise.all([
+        destination.buildings && destination.buildings !== '{}'
+          ? allSql(database, 'SELECT * FROM building_properties') : [],
+        getSql(database, 'SELECT effects FROM barony_properties WHERE barony_id=?', [targetBaronyId])
+      ]);
+      const { capacities } = calculateProjection({ player: destination, inventory,
+        buildingProperties: destinationBuildings, infrastructureProperties: properties, baronyProperties: destinationBarony });
+      await receiveTrade(database, destinationId, destinationUpdate, capacities, inventory, new Date(), created.lastID);
+    }
     await recordTradeMessage(database, created.lastID, 'sent');
     return created.lastID;
   });
@@ -139,4 +198,4 @@ async function createTradeLinkAtomically(databasePath, link) {
   });
 }
 
-module.exports = { createTradeTransactionAtomically, createTradeLinkAtomically };
+module.exports = { countTradeLinks, receiveTrade, createTradeTransactionAtomically, createTradeLinkAtomically };

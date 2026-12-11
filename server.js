@@ -20,7 +20,7 @@ const { StorageEffect, ResourceProductionEffect, BuildingProductionEffect, Infra
 const { breadthFirst } = require('./src/bfs');
 const { findSpellTargets } = require('./src/spellTargeting');
 const { normalizeTradeResources } = require('./src/tradeValidation');
-const { createTradeTransactionAtomically, createTradeLinkAtomically } = require('./src/tradePersistence');
+const { createTradeTransactionAtomically, createTradeLinkAtomically, countTradeLinks } = require('./src/tradePersistence');
 const { compareUpdatePositions, formatUpdateLabel, getLatestUnlockedUpdate, getNextUpdatePosition, getUnlockDateForUpdate, getUpdateKey, isUpdateUnlocked, normalizeUpdatePosition } = require('./src/updateCycle');
 const { validateUpdatePolicy, getUpdatePolicyBlocker } = require('./src/updatePolicy');
 const { calculateProjection } = require('./src/seigneurieProjection');
@@ -29,7 +29,7 @@ const { employmentAllowed } = require('./src/employmentPolicy');
 const { advanceSeigneurieUpdate } = require('./services/updateService');
 const { festivalSchema, organizeFestival } = require('./services/festivalService');
 const { calculateIDH, updateHappinessPreview } = require('./src/happinessRules');
-const { castSpellAtomically } = require('./services/spellCastService');
+const { castSpellAtomically, grimoireAction } = require('./services/spellCastService');
 const { buildingFields, validateBuildingDefinition } = require('./services/buildingCatalogService');
 const { migrateConstructionCatalog } = require('./src/constructionCatalogMigration');
 const { migrateConstructionTypes } = require('./src/constructionTypeMigration');
@@ -37,7 +37,7 @@ const { withImmediateTransaction, getSql, allSql, runSql } = require('./src/sqli
 const { UPDATE_DEFINITIONS } = require('./src/updateCycle');
 const app = express();
 const { messagingSchema, createMessagingRouter, migrateCharacterMessages } = require('./services/messagingService');
-const { recordTradeMessage, backfillTradeMessages } = require('./services/tradeMessagingService');
+const { backfillTradeMessages } = require('./services/tradeMessagingService');
 
 const { auctionSchema, createAuctionRouter } = require('./services/auctionHouseService');
 const AuctionRules = require('./src/auctionRules');
@@ -430,6 +430,18 @@ CREATE TABLE IF NOT EXISTS spells (
   effects TEXT,
   description TEXT
 );
+CREATE TABLE IF NOT EXISTS player_learned_spells (
+  player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+  spell_id INTEGER NOT NULL REFERENCES spells(id) ON DELETE CASCADE,
+  PRIMARY KEY (player_id, spell_id)
+);
+CREATE TRIGGER IF NOT EXISTS learned_spells_player_deleted AFTER DELETE ON players
+BEGIN DELETE FROM player_learned_spells WHERE player_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS learned_spells_spell_deleted AFTER DELETE ON spells
+BEGIN DELETE FROM player_learned_spells WHERE spell_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS learned_spells_spell_reclassified AFTER UPDATE OF type ON spells
+WHEN NEW.type IS NOT 'advanced'
+BEGIN DELETE FROM player_learned_spells WHERE spell_id=OLD.id; END;
 CREATE TABLE IF NOT EXISTS tags (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   label TEXT UNIQUE
@@ -2798,6 +2810,13 @@ function validateConstructionEffects(req, res, next) {
     const effects = AuctionRules.validateEffects(req.body.effects);
     const recipes = new Set();
     for (const effect of effects) {
+      if (effect.lifetime_max != null && (effect.type !== 'instant_production' ||
+          !Number.isSafeInteger(effect.lifetime_max) || effect.lifetime_max < 1)) {
+        throw new Error('Le maximum à vie doit être un entier positif pour une production instantanée.');
+      }
+      if (effect.type === 'advanced_spell_max' && (!Number.isSafeInteger(effect.amount) || effect.amount < 1)) {
+        throw new Error('Le nombre de places de sorts avancés doit être un entier positif.');
+      }
       const group = effect.exclusive_group;
       if (group == null) continue;
       if (effect.type !== 'instant_production' || typeof group !== 'string' ||
@@ -2846,7 +2865,7 @@ app.use('/api/infrastructure_properties', validateConstructionEffects, validateC
   next();
 }, infraPropsRouter);
 
-const spellFields = ['label','type','costs','effects','description'];
+const spellFields = ['label','type','costs','learning_costs','effects','description'];
 const spellsRouter = crudRoutes('spells', spellFields);
 spellsRouter.use((req,res,next)=>{
   if(['POST','PUT','DELETE'].includes(req.method)) return requireAdmin(req,res,next);
@@ -2928,6 +2947,25 @@ app.get('/api/spell_targets', (req, res) => {
   });
 });
 
+app.get('/api/grimoire', handleGrimoire('read'));
+app.post('/api/grimoire/learn', handleGrimoire('learn'));
+app.post('/api/grimoire/forget', handleGrimoire('forget'));
+
+function handleGrimoire(action) {
+  return (req, res) => {
+    if (!req.session.user) return res.status(401).json({ error: 'Non autorisé' });
+    getSeigneurie(req, 'seigneuries.id', (error, player) => {
+      if (error) return handleError(res, error);
+      if (!player) return res.status(404).json({ error: 'Seigneurie introuvable.' });
+      grimoireAction({ dbPath: DATABASE_PATH, playerId: player.id, action, spellIds: req.body?.spell_ids })
+        .then(result => res.json(result))
+        .catch(failure => failure.status
+          ? res.status(failure.status).json({ code: failure.code, error: failure.message })
+          : handleError(res, failure));
+    });
+  };
+}
+
 app.post('/api/cast_spell', (req,res)=>{
   if (!req.session.user) return res.status(401).json({ error: 'Non autorisé' });
   const body = req.body || {};
@@ -2936,12 +2974,12 @@ app.post('/api/cast_spell', (req,res)=>{
   const requestedAmount = body.amount === undefined ? 0 : Number(body.amount);
   if (!Number.isSafeInteger(spellId) || spellId < 1) return res.status(400).json({ error: 'ID de sort invalide.' });
   if (!Number.isSafeInteger(targetSeigneurieId) || targetSeigneurieId < 1) return res.status(400).json({ error: 'Destination du sort invalide.' });
-  if (!Number.isSafeInteger(requestedAmount) || requestedAmount < 0) return res.status(400).json({ error: 'La quantité doit être un entier positif ou nul.' });
+  if (!Number.isSafeInteger(requestedAmount)) return res.status(400).json({ error: 'La quantité doit être un entier.' });
   getSeigneurie(req, 'seigneuries.id', (err, srow) => {
     if (err) return handleError(res, err);
     if (!srow) return res.status(400).json({ error: 'Seigneurie introuvable' });
     castSpellAtomically({ dbPath: DATABASE_PATH, sourceSeigneurieId: srow.id, targetSeigneurieId, spellId, requestedAmount })
-      .then(result => res.json({ success: result.success, randomLuxury: result.randomLuxury, target: result.target }))
+      .then(result => res.json({ success: result.success, randomLuxury: result.randomLuxury, variableAmounts: result.variableAmounts, target: result.target }))
       .catch(error => {
         if (error.status) return res.status(error.status).json({ code: error.code, error: error.message });
         handleError(res, error);
@@ -3197,14 +3235,6 @@ function checkTagRestrictions(db, buildings, infrastructures, tagConds, cb) {
       cb(null);
     });
   });
-}
-
-async function countTradeLinks(database, baronyId) {
-  if (!baronyId) return { land: 0, naval: 0 };
-  return getSql(database, `SELECT
-    (SELECT COUNT(*) FROM trade_routes WHERE barony_id_1=? OR barony_id_2=?) AS land,
-    (SELECT COUNT(*) FROM trade_lines WHERE barony_id_1=? OR barony_id_2=?) AS naval`,
-  [baronyId, baronyId, baronyId, baronyId]);
 }
 
 function canConstruct(db, srow, id, qty, cb){
@@ -3820,11 +3850,10 @@ app.post('/api/send_transaction', (req, res) => {
         targetBaronyId,
         resources,
         type: txType,
-        originUpdate: normalizeSeigneurieUpdate(srow),
         destinationId: dest.id,
         reason
       }).then(transactionId => {
-        const message = `Vous avez reçu une ${txType === 'naval' ? 'cargaison' : 'caravane'} de ressources.`;
+        const message = `Une seigneurie vous a envoyé une ${txType === 'naval' ? 'cargaison' : 'caravane'} de ressources.`;
         sendNotification(db, dest.user_id, message, `/gestion.html?transactionId=${transactionId}`, () => res.json({ ok: true }));
       }).catch(error => {
         if (error.status) return res.status(error.status).json({ error: error.message });
@@ -3839,28 +3868,28 @@ app.get('/api/trade_transactions', (req, res) => {
   getSeigneurie(req, 'seigneuries.id, seigneuries.update_year, seigneuries.update_number', (err, row) => {
     if (err) return handleError(res, err);
     if (!row) return res.status(400).json({ error: 'Seigneurie introuvable' });
-    const three = new Date();
-    three.setMonth(three.getMonth() - 3);
-    const sql = `SELECT tt.id, tt.resources, tt.type, tt.state, tt.reason, tt.created_at, tt.decision_time, tt.origin_update_year, tt.origin_update_number, tt.received, s.name as origin_name, b.name as origin_barony_name
-                 FROM trade_transactions tt
-                 JOIN seigneuries os ON tt.origin_id=os.id
-                 JOIN seigneurs s ON os.seigneur_id=s.id
-                 JOIN baronies b ON os.baronnie_id=b.id
-                 WHERE tt.destination_id=? AND (tt.state='En Attente' OR (tt.decision_time IS NOT NULL AND tt.decision_time>=?))
-                 ORDER BY tt.created_at DESC`;
-    db.all(sql, [row.id, three.toISOString()], (err2, rows) => {
-      if (err2) return handleError(res, err2);
-      const currentUpdate = normalizeSeigneurieUpdate(row);
-      const mapped = (rows || []).map(r => ({
-        ...r,
-        resources: safeParse(r.resources, {}),
-        origin_update_label: formatUpdateLabel(normalizeUpdatePosition({ year: Number(r.origin_update_year), number: Number(r.origin_update_number) })),
-        can_receive_now: compareUpdatePositions(
-          currentUpdate,
-          normalizeUpdatePosition({ year: Number(r.origin_update_year), number: Number(r.origin_update_number) })
-        ) >= 0
-      }));
-      res.json(mapped);
+    const current = normalizeSeigneurieUpdate(row);
+    const sql = `WITH recent AS (
+      SELECT id FROM trade_transactions
+      WHERE destination_id=? AND received=1 AND received_update_year=? AND received_update_number=?
+      ORDER BY received_at DESC, id DESC LIMIT 6
+    )
+    SELECT tt.*, s.name AS origin_name, b.name AS origin_barony_name
+    FROM trade_transactions tt
+    LEFT JOIN seigneuries os ON tt.origin_id=os.id
+    LEFT JOIN seigneurs s ON os.seigneur_id=s.id
+    LEFT JOIN baronies b ON os.baronnie_id=b.id
+    WHERE tt.destination_id=? AND ((tt.state='Approuvée' AND COALESCE(tt.received,0)=0) OR tt.id IN (SELECT id FROM recent))
+    ORDER BY COALESCE(tt.received_at, tt.created_at) DESC, tt.id DESC`;
+    db.all(sql, [row.id, current.year, current.number, row.id], (error, rows) => {
+      if (error) return handleError(res, error);
+      res.json(rows.map(trade => ({
+        ...trade,
+        resources: safeParse(trade.resources, {}),
+        origin_update_label: formatUpdateLabel(normalizeUpdatePosition({
+          year: Number(trade.origin_update_year), number: Number(trade.origin_update_number)
+        }))
+      })));
     });
   });
 });
@@ -3886,7 +3915,7 @@ app.get('/api/trade_transactions/history', (req, res) => {
          WHERE id=? AND (origin_id=? OR destination_id=?)`, [Number(req.query.before), player.id, player.id]);
       if (req.query.before !== undefined && !anchor) return res.status(400).json({ error: 'Curseur absent de cet historique.' });
       const rows = await allSql(db, `SELECT tt.id,tt.origin_id,tt.destination_id,tt.resources,tt.type,tt.state,
-        tt.reason,tt.created_at,tt.decision_time,tt.received,tt.returned,
+        tt.reason,tt.created_at,tt.decision_time,tt.received_at,tt.received,tt.returned,
         so.name AS origin_name,bo.name AS origin_barony_name,sd.name AS dest_name,bd.name AS dest_barony_name
         FROM trade_transactions tt
         LEFT JOIN players po ON po.id=tt.origin_id LEFT JOIN seigneurs so ON so.id=po.seigneur_id
@@ -3933,64 +3962,6 @@ app.get('/api/trade_transactions/:id', (req, res) => {
       res.json(row);
     });
   });
-});
-
-app.post('/api/trade_transactions/:id/decision', async (req, res) => {
-  if (!req.session.user) return res.status(401).json({ error: 'Non autorisé' });
-  const id = Number(req.params.id);
-  const action = req.body && req.body.action;
-  if (!Number.isSafeInteger(id) || id < 1 || !['accept', 'refuse'].includes(action)) {
-    return res.status(400).json({ error: 'Identifiant ou décision invalide.' });
-  }
-  try {
-    const notification = await withImmediateTransaction(DATABASE_PATH, async transactionDb => {
-      const requestedPlayerId = req.query.seigneurie_id || (req.body && req.body.seigneurie_id);
-      const overrideId = isAdminActive(req.session.user) && requestedPlayerId
-        ? Number(requestedPlayerId) : null;
-      if (overrideId !== null && (!Number.isSafeInteger(overrideId) || overrideId < 1)) {
-        const error = new Error('Seigneurie invalide.'); error.status = 400; throw error;
-      }
-      const player = overrideId
-        ? await getSql(transactionDb, 'SELECT * FROM seigneuries WHERE id=?', [overrideId])
-        : await getSql(transactionDb,
-          'SELECT s.* FROM seigneuries s JOIN seigneurs g ON g.id=s.seigneur_id WHERE g.user_id=?',
-          [req.session.user.id]);
-      if (!player) { const error = new Error('Seigneurie introuvable.'); error.status = 404; throw error; }
-      const trade = await getSql(transactionDb,
-        `SELECT tt.*, so.user_id as origin_user_id, sd.name as dest_name FROM trade_transactions tt
-            JOIN seigneuries os ON tt.origin_id=os.id
-            JOIN seigneurs so ON os.seigneur_id=so.id
-            JOIN seigneuries ds ON tt.destination_id=ds.id
-            JOIN seigneurs sd ON ds.seigneur_id=sd.id
-            WHERE tt.id=? AND tt.destination_id=?`, [id, player.id]);
-      if (!trade) { const error = new Error('Transaction introuvable.'); error.status = 404; throw error; }
-      if (trade.state !== 'En Attente') {
-        const error = new Error('Cette transaction a déjà été traitée.'); error.status = 409; throw error;
-      }
-      const currentUpdate = normalizeSeigneurieUpdate(player);
-      const originUpdate = normalizeUpdatePosition({ year: Number(trade.origin_update_year), number: Number(trade.origin_update_number) });
-      if (compareUpdatePositions(currentUpdate, originUpdate) < 0) {
-        const error = new Error(`Cette transaction ne peut pas être acceptée ou refusée avant ${formatUpdateLabel(originUpdate)}.`);
-        error.status = 400; throw error;
-      }
-      const newState = action === 'accept' ? 'Approuvée' : 'Refusée';
-      const changed = await runSql(transactionDb,
-        "UPDATE trade_transactions SET state=?, decision_time=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND state='En Attente'",
-        [newState, id]);
-      if (changed.changes !== 1) {
-        const error = new Error('Cette transaction a déjà été traitée.'); error.status = 409; throw error;
-      }
-      await recordTradeMessage(transactionDb, id, action === 'accept' ? 'accepted' : 'refused');
-      return action === 'refuse' ? { userId: trade.origin_user_id, name: trade.dest_name } : null;
-    });
-    if (notification) {
-      sendNotification(db, notification.userId, `${notification.name} a refusé vos ressources`,
-        `/gestion.html?transactionId=${id}`, () => res.json({ ok: true }));
-    } else res.json({ ok: true });
-  } catch (error) {
-    if (error.status) return res.status(error.status).json({ error: error.message });
-    handleError(res, error);
-  }
 });
 
 app.post('/api/trade_transactions/:id/claim', async (req, res) => {
@@ -4754,7 +4725,9 @@ async function startServerWhenSchemaReady(attempt = 0) {
     const checks = [
       'SELECT id, update_year, update_number, beginner_protection FROM seigneuries LIMIT 1',
       'SELECT id FROM player_update_reports LIMIT 1',
-      'SELECT origin_update_year, origin_update_number, received, returned, decision_time FROM trade_transactions LIMIT 0'
+      'SELECT origin_update_year, origin_update_number, received, returned, decision_time FROM trade_transactions LIMIT 0',
+      'SELECT type FROM spells LIMIT 0',
+      'SELECT player_id FROM player_learned_spells LIMIT 0'
     ];
     for (const sql of checks) await getSql(db, sql);
     const protectionRule = await getSql(db, "SELECT name FROM sqlite_master WHERE type='trigger' AND name='players_beginner_protection_irreversible'");
@@ -4768,6 +4741,30 @@ async function startServerWhenSchemaReady(attempt = 0) {
     await migrateConstructionCatalog(DATABASE_PATH);
     await migrateConstructionTypes(DATABASE_PATH);
     await migrateCharacterMessages(DATABASE_PATH);
+    await withImmediateTransaction(DATABASE_PATH, async transactionDb => {
+      const spellColumns = await allSql(transactionDb, 'PRAGMA table_info(spells)');
+      if (!spellColumns.some(column => column.name === 'learning_costs')) {
+        await runSql(transactionDb, 'ALTER TABLE spells ADD COLUMN learning_costs TEXT');
+        const universities = await allSql(transactionDb, `SELECT id,effects FROM infrastructure_properties
+          WHERE label='Université' AND player_type='seigneur'`);
+        for (const university of universities) {
+          const effects = safeParse(university.effects, []);
+          if (Array.isArray(effects) && !effects.some(effect => effect.type === 'advanced_spell_max')) {
+            effects.push({ type: 'advanced_spell_max', amount: 1 });
+            await runSql(transactionDb, 'UPDATE infrastructure_properties SET effects=? WHERE id=?',
+              [JSON.stringify(effects), university.id]);
+          }
+        }
+      }
+      const tradeColumns = await allSql(transactionDb, 'PRAGMA table_info(trade_transactions)');
+      if (!tradeColumns.some(column => column.name === 'received_at')) {
+        await runSql(transactionDb, 'ALTER TABLE trade_transactions ADD COLUMN received_at TEXT');
+        await runSql(transactionDb, 'ALTER TABLE trade_transactions ADD COLUMN received_update_year INTEGER');
+        await runSql(transactionDb, 'ALTER TABLE trade_transactions ADD COLUMN received_update_number INTEGER');
+        await runSql(transactionDb, `UPDATE trade_transactions SET state='Approuvée', received=1
+          WHERE state='En Attente' OR (state='Approuvée' AND COALESCE(received,0)=0)`);
+      }
+    });
     await backfillTradeMessages(DATABASE_PATH);
   } catch (error) {
     if (attempt < 200) return setTimeout(() => startServerWhenSchemaReady(attempt + 1), 50);

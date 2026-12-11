@@ -1,4 +1,4 @@
-const { instantProductionState } = require('../src/gameRules');
+const { instantProductionState, lifetimeProductionState } = require('../src/gameRules');
 const { isBuildingAvailable } = require('../src/playerTypes');
 const { inventaireFields } = require('../transactions');
 const { calculateProjection } = require('../src/seigneurieProjection');
@@ -192,9 +192,18 @@ async function useInfrastructureProduction({ dbPath, actor, playerId, infrastruc
     if (!Number.isSafeInteger(usesPerMonth) || usesPerMonth < 0) throw actionError('Limite d’utilisations de l’effet invalide.');
     const key = `effect_${index}_remaining`;
     const recipe = instantProductionState(property, effects, index, entry, count);
-    if (recipe.blocked) throw actionError('Une autre recette de ce groupe a déjà été utilisée durant cette période.');
+    if (recipe.blocked) throw actionError(recipe.usage
+      ? 'Aucun exemplaire disponible pour cette recette durant cette période.'
+      : 'Une autre recette de ce groupe a déjà été utilisée durant cette période.');
     if (usesPerMonth > 0 && (!Number.isSafeInteger(recipe.remaining) || amount > recipe.remaining)) {
       throw actionError('Utilisations insuffisantes pour cet effet.');
+    }
+    const lifetime = lifetimeProductionState(effect, index, entry);
+    if (!lifetime.valid || !Number.isSafeInteger(lifetime.produced + productionPerUse * amount)) {
+      throw actionError('Le plafond de production à vie ou son compteur est invalide.');
+    }
+    if (lifetime.remaining != null && amount > lifetime.remaining) {
+      throw actionError('Le plafond de production à vie serait dépassé.');
     }
     const costObject = effect.costs === undefined ? {} : effect.costs;
     if (!costObject || typeof costObject !== 'object' || Array.isArray(costObject)) throw actionError('Coûts de l’effet invalides.');
@@ -236,11 +245,15 @@ async function useInfrastructureProduction({ dbPath, actor, playerId, infrastruc
     if (produced) await runSql(database, 'INSERT INTO transactions (seigneurie_id, resource, amount) VALUES (?,?,?)', [player.id, effect.resource, produced]);
     if (recipe.group) {
       entry.production_choices = { ...entry.production_choices,
-        [recipe.group]: { resource: effect.resource, spent: recipe.spent + amount } };
+        [recipe.group]: recipe.usage
+          ? { usage: { ...recipe.usage, [effect.resource]: recipe.spent + amount } }
+          : { resource: effect.resource, spent: recipe.spent + amount } };
     }
     if (usesPerMonth > 0) {
-      entry[key] = recipe.group ? recipe.remaining - amount : numberOrZero(entry[key]) - amount;
+      entry[key] = recipe.usage ? Math.max(0, entry.built * usesPerMonth - recipe.spent - amount)
+        : recipe.group ? recipe.remaining - amount : numberOrZero(entry[key]) - amount;
     } else delete entry[key];
+    entry[lifetime.key] = lifetime.produced + produced;
     constructions[id] = entry;
     await runSql(database, 'UPDATE players SET ' + field + '=? WHERE id=?', [JSON.stringify(constructions), player.id]);
     const finalInventory = await getSql(database, 'SELECT * FROM inventaire WHERE id=?', [player.inventaire_id]);

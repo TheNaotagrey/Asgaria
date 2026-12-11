@@ -42,16 +42,16 @@
         <div id="tab-ost" class="tab-panel"></div>
         <div id="tab-hotel_des_ventes" class="tab-panel"><div id="auctionHouse"></div></div>
         <div id="tab-commerce" class="tab-panel">
-          <h2>Infrastructures Commerciales</h2>
-          <div id="commercialAndTx" class="resource-tables">
-            <div class="resource-table-container">
-              <div id="commercialInfra"></div>
-            </div>
-            <div class="resource-table-container">
-              <h2>Transactions effectuées</h2>
-              <table id="tradeLimitsTable" class="admin-table"></table>
-              <button id="tradeHistoryBtn" class="control-btn">Historique des transactions</button>
-            </div>
+          <div id="commercialAndTx">
+            <h2 id="commercialInfraTitle">Infrastructures commerciales</h2>
+            <h2 id="tradeLimitsTitle">Transactions effectuées</h2>
+            <button type="button" id="tradeHistoryBtn" class="control-btn" aria-label="Historique des transactions">Historique</button>
+            <div id="commercialInfra"></div>
+            <table id="tradeLimitsTable" class="admin-table" aria-labelledby="tradeLimitsTitle"></table>
+          </div>
+          <h2>Envois à venir et réceptions de la période</h2>
+          <div class="pending-transactions-wrap">
+            <table id="commerceTxTable" class="admin-table"></table>
           </div>
           <h2>Chemins commerciaux</h2>
           <div class="trade-controls" style="margin-bottom:10px">
@@ -154,8 +154,6 @@
   <dialog id="txDialog" class="confirm-dialog">
     <div id="txContent"></div>
     <div id="txButtons" class="dialog-buttons">
-      <button id="txRefuse" class="control-btn danger">Refuser</button>
-      <button id="txAccept" class="control-btn">Accepter</button>
       <button id="txClose" class="control-btn">Fermer</button>
     </div>
   </dialog>
@@ -187,6 +185,7 @@
 <script src="gestion.js"></script>
 <script src="gestionMessaging.js"></script>
 <script src="gestionAuctionHouse.js"></script>
+<script src="src/tableScrollbar.js"></script>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
       const buttons = document.querySelectorAll('.tab-btn');

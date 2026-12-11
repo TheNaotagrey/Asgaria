@@ -9,9 +9,11 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/bugs-focuse
 const app=express(); app.use(express.json());
 let admin=false, seigneurs=[];
 const createdAt=new Date().toISOString().replace('T',' ').replace(/\.\d+Z$/,'');
-const state={seigneurie:{id:1,seigneur_id:1,population:150,type:'seigneur'},
+const state={seigneurie:{id:1,baronnie_id:1,seigneur_id:1,population:150,type:'seigneur'},
   seigneur:{name:'Aëlor',player_name:'Propriétaire elfe'},barony:{id:1,name:'Lunepierre'},
-  inventaire:{or_:100,fer:5},buildings:{},infrastructures:{6:{built:1,effect_0_remaining:10}},
+  inventaire:{or_:100,fer:5},buildings:{1:{built:1,active:1},2:{built:1,active:1}},
+  buildingProductionBonus:{1:5},buildingProductionBonusDetails:{1:[{label:'Troupeau de bétail',amount:5}]},
+  infrastructures:{6:{built:3,effect_0_remaining:29,effect_1_remaining:3}},
   employment:{employed:5,slaves:0},production:{},capacities:{},
   baronyProps:{sea_access:1,high_sea_boat_limit:4},landTxMax:0,navalTxMax:0,
   landTransactions:0,navalTransactions:0};
@@ -21,10 +23,15 @@ app.use('/api',(req,res)=>{
   if(req.path==='/my_seigneurie') return res.json(state);
   if(req.path==='/notifications') return res.json([{id:1,message:'Transaction reçue',created_at:createdAt}]);
   if(req.path==='/trade_transactions') return res.json([{id:1,resources:{or_:1},state:'En Attente',created_at:createdAt,origin_name:'Zephyr'}]);
-  if(req.path==='/building_properties') return res.json([{id:4,label:'Bateau en Haute-Mer',max:'high_sea_boat_limit',infra_restrictions:'{}',player_type: 'seigneur',costs:'{}'}]);
+  if(req.path==='/building_properties') return res.json([
+    {id:1,label:'Champ',produces:'vivres',production:75,player_type:'seigneur'},
+    {id:2,label:'Troupeau de bétail',produces:'vivres',production:10,player_type:'seigneur'},
+    {id:3,label:'Épicerie',infra_restrictions:'{"trade_links":{"total":2}}',player_type:'seigneur'},
+    {id:4,label:'Bateau en Haute-Mer',max:'high_sea_boat_limit',infra_restrictions:'{}',player_type:'seigneur',costs:'{}'}
+  ]);
   if(req.path==='/infrastructure_properties') return res.json([
     {id:7,label:'Port',type:'civil',player_type: 'seigneur',effects:'[]',costs:'{}'},
-    {id:6,label:'Forge',type:'civil',player_type: 'seigneur',effects:'[{"type":"instant_production","uses_per_month":10,"amount":1,"resource":"armureries","costs":{"fer":2}}]',costs:'{}'}]);
+    {id:6,label:'Forge',type:'civil',player_type: 'seigneur',effects:'[{"type":"instant_production","uses_per_month":10,"amount":1,"resource":"armureries","costs":{"fer":2}},{"type":"instant_production","uses_per_month":1,"amount":1,"resource":"trebuchets"}]',costs:'{}'}]);
   if(req.path==='/seigneurs' && req.method==='POST') {
     const item={...req.body,id:2};seigneurs.push(item);return res.json(item);
   }
@@ -32,6 +39,7 @@ app.use('/api',(req,res)=>{
   if(req.path==='/seigneuries') return res.json([{id:1,seigneur_id:1,baronnie_id:1}]);
   if(req.path==='/baronies') return res.json([{id:1,name:'Lunepierre',seigneur_id:1},{id:2,name:'Kief'}]);
   if(req.path==='/trade_routes') return res.json([{id:1,barony_id_1:1,barony_id_2:2,path:[1,2]}]);
+  if(req.path==='/trade_lines') return res.json([{id:1,barony_id_1:2,barony_id_2:1,path:[]}]);
   if(req.path==='/admin/update_policy') return res.json({blocked:false,limitEnabled:false,limit:{year:1026,number:1}});
   res.json([]);
 });
@@ -62,7 +70,12 @@ app.use(express.static(root));
       assert.match(await boat.innerText(),/Port/);
       assert.equal(await boat.locator('.build-btn').isDisabled(),true);
       const forge=page.locator('#civilInfraTable tr').filter({hasText:'Forge'}).first();
-      assert.match(await forge.innerText(),/10/);
+      assert.equal(await forge.locator('.inst-nb').first().getAttribute('max'), '29');
+      assert.equal(await forge.locator('.inst-nb').nth(1).getAttribute('max'), '2');
+      const grocery = page.locator('#buildingsTable tr[data-id="3"]');
+      assert.match(await grocery.innerText(), /2 sur 2/);
+      assert.equal(await grocery.locator('.build-btn').isDisabled(), false);
+      assert.match(await page.locator('#buildingsTable tr[data-id="1"]').innerText(), /80.*Vivres/is);
       await page.screenshot({path:path.join(output,`${mode?'admin':'joueur'}-${width}-port-forge.png`),fullPage:true});
       await page.locator('.tab-btn[data-tab="commerce"]').click();
       assert.doesNotMatch(await page.locator('#tradeLimitsTable').innerText(),/Illimitée/);

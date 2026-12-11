@@ -817,7 +817,7 @@ async function loadAndRender(seigneurieId) {
       <div id="popAndTx" class="resource-tables">
         <div id="populationSummary" class="resource-table-container"></div>
         <div class="resource-table-container">
-          <h2>Transactions en attente</h2>
+          <h2>Envois à venir et réceptions de la période</h2>
           <div class="pending-transactions-wrap">
           <table id="pendingTxTable" class="admin-table"></table>
           </div>
@@ -1025,14 +1025,17 @@ async function loadAndRender(seigneurieId) {
         renderSpellInfo();
         try {
           const targetQuery = currentSeigneurieId ? `?seigneurie_id=${encodeURIComponent(currentSeigneurieId)}` : '';
-          const [spellsRes, targetsRes] = await Promise.all([
+          const [spellsRes, targetsRes, grimoireRes] = await Promise.all([
             fetch('/api/spells'),
-            fetch(`/api/spell_targets${targetQuery}`)
+            fetch(`/api/spell_targets${targetQuery}`),
+            fetch(`/api/grimoire${targetQuery}`)
           ]);
           const spells = spellsRes.ok ? await spellsRes.json() : [];
           const targetData = targetsRes.ok ? await targetsRes.json() : { targets: [] };
           spellTargets = Array.isArray(targetData.targets) ? targetData.targets : [];
-          renderSpells(spells);
+          const grimoire = grimoireRes.ok ? await grimoireRes.json() : null;
+          if (loadVersion !== gestionLoadVersion) return;
+          renderSpells(spells, grimoire);
           if (localStorage.getItem('gestionActiveTab') === 'magie') {
             magieBtn.click();
           }
@@ -1047,6 +1050,17 @@ async function loadAndRender(seigneurieId) {
     const miliDiv = document.getElementById('militaryInfra');
     const commercialDiv = document.getElementById('commercialInfra');
     const freePop = availableWorkers(s.population, employment, employmentDetails);
+    let tradeLinkCounts = data.tradeLinkCounts;
+    if (!tradeLinkCounts && s.baronnie_id && buildingProps.some(property =>
+      Object.keys(GameRules.buildingRequirements(property, allInfraProps).trade_links || {}).length)) {
+      try {
+        const { land, naval } = await fetchEstablishedTradeLinks(s.baronnie_id);
+        tradeLinkCounts = { land: land.length, naval: naval.length };
+      } catch {
+        tradeLinkCounts = null;
+      }
+      if (loadVersion !== gestionLoadVersion) return;
+    }
     if (prodDiv) {
       const hasBuildingActions = buildingProps.some(hasConstructionActions);
       let html = '<table class="admin-table" id="buildingsTable">';
@@ -1057,7 +1071,7 @@ async function loadAndRender(seigneurieId) {
           prodLabel = resourceLabels[bp.produces] || bp.produces || '';
         }
         const info = buildings[bp.id] || { built: 0, active: 0 };
-        const baseProd = bp.production || 0;
+        const baseProd = Number(bp.production) || 0;
         let bonusProd = buildingBonuses[bp.id] || buildingBonuses[String(bp.id)] || 0;
         const bonusDetails = buildingBonusDetails[bp.id] || buildingBonusDetails[String(bp.id)] || [];
         if (!bonusProd && bonusDetails.length) {
@@ -1069,9 +1083,9 @@ async function loadAndRender(seigneurieId) {
           if (bonusProd) {
             const rows = [`<tr><td>Base</td><td>${spanAmount(baseProd)}</td></tr>`];
             for (const det of bonusDetails) {
-              rows.push(`<tr><td>${formatDetailLabel(det.label)}</td><td>${spanAmount(det.amount)}</td></tr>`);
+              rows.push(`<tr><td>${escapeHtml(formatDetailLabel(det.label))}</td><td>${spanAmount(det.amount)}</td></tr>`);
             }
-            prod = `<span class="tooltip">${per} ${prodLabel}<table class="tooltip-table">${rows.join('')}</table></span>`;
+            prod = `<span class="tooltip" tabindex="0">${per} ${prodLabel}<table class="tooltip-table">${rows.join('')}</table></span>`;
           } else {
             prod = `${per} ${prodLabel}`;
           }
@@ -1126,13 +1140,13 @@ async function loadAndRender(seigneurieId) {
         try {
           const infraR = GameRules.buildingRequirements(bp, allInfraProps);
           const parts = [];
-          const tradeLinkCounts = data.tradeLinkCounts || { land: 0, naval: 0 };
           for (const [kind, minimum] of Object.entries(infraR.trade_links || {})) {
-            const current = GameRules.tradeLinkCount(tradeLinkCounts, kind);
-            const ok = current >= minimum;
+            const current = tradeLinkCounts ? GameRules.tradeLinkCount(tradeLinkCounts, kind) : null;
+            const ok = current !== null && current >= minimum;
             if (!ok) restrictionsMet = false;
-            parts.push('<span' + (ok ? '' : ' class="prod-negative"') + '>' +
-              GameRules.tradeLinkLabels[kind] + ' : ' + current + ' sur ' + minimum + '</span>');
+            const label = GameRules.tradeLinkLabels[kind];
+            const detail = current == null ? 'décompte indisponible' : current + ' sur ' + minimum;
+            parts.push('<span' + (ok ? '' : ' class="prod-negative"') + '>' + label + ' : ' + detail + '</span>');
           }
           if (infraR.buildings) {
             for (const [bid, qty] of Object.entries(infraR.buildings)) {
@@ -1263,6 +1277,20 @@ async function loadAndRender(seigneurieId) {
     if (commercialDiv) {
       commercialDiv.innerHTML = buildInfraTable(infraProps.filter(i=>i.type==='commercial'), infrastructures, inv, 'commercialInfraTable', isAdmin);
       const table = document.getElementById('commercialInfraTable');
+      table.setAttribute('role', 'table');
+      table.setAttribute('aria-labelledby', 'commercialInfraTitle');
+      const [header, ...rows] = table.rows;
+      header.parentElement.setAttribute('role', 'rowgroup');
+      header.setAttribute('role', 'row');
+      for (const cell of header.cells) cell.setAttribute('role', 'columnheader');
+      for (const row of rows) {
+        row.setAttribute('role', 'row');
+        for (const cell of row.cells) {
+          const heading = header.cells[cell.cellIndex];
+          cell.setAttribute('role', 'cell');
+          cell.dataset.label = heading.textContent;
+        }
+      }
       table.addEventListener('click', handleInfraTableClick);
       table.addEventListener('change', handleInfraTableChange);
     }
@@ -1681,17 +1709,22 @@ function renderConstructionActions(property, entry, count, productionDetails) {
   effects.forEach((effect, index) => {
     const label = escapeHtml(resourceLabels[effect.resource] || effect.resource || '');
     if (effect.type === 'instant_production') {
-      const { remaining, blocked } = GameRules.instantProductionState(property, effects, index, entry, count);
+      const { remaining: monthly, blocked, usage } = GameRules.instantProductionState(property, effects, index, entry, count);
+      const lifetime = GameRules.lifetimeProductionState(effect, index, entry);
+      const remaining = lifetime.remaining == null ? monthly : Math.min(monthly ?? Infinity, lifetime.remaining);
+      const lifetimeText = lifetime.maximum == null ? '' : `<br>${lifetime.produced} / ${lifetime.maximum} produits à vie`;
       const quantity = remaining ?? 1;
       const costs = effect.costs || {};
       const total = Object.entries(costs).map(([resource, amount]) =>
         escapeHtml(resourceLabels[resource] || resource) + ' : ' + amount * quantity).join(', ');
-      const reason = blocked ? 'Une autre recette a déjà été utilisée durant cette période.' : '';
+      const reason = blocked ? (usage
+        ? 'Aucun exemplaire disponible pour cette recette durant cette période.'
+        : 'Une autre recette a déjà été utilisée durant cette période.') : '';
       const disabled = quantity ? '' : ' disabled';
       tables.push(`<table class="admin-table instant-prod-table">
         <tr><th>Production</th><th>Restant</th><th>Nb</th><th>Coût total</th><th>Convertir</th></tr>
         <tr><td class="prod-cell" data-base="${Number(effect.amount)}" data-res="${escapeHtml(effect.resource)}">${Number(effect.amount) * quantity} ${label}</td>
-        <td class="rem-cell" title="${reason}">${blocked ? 'Autre recette choisie' : (remaining ?? 'Illimité')}</td>
+        <td class="rem-cell" title="${reason}">${blocked ? (usage ? 'Aucun exemplaire disponible' : 'Autre recette choisie') : (remaining ?? 'Illimité')}${lifetimeText}</td>
         <td><input type="number" class="inst-nb" min="1" ${remaining == null ? '' : 'max="' + remaining + '"'}
           value="${quantity}" aria-label="Nombre de conversions" oninput="updateInstantCost(this)"${disabled}></td>
         <td class="cost-cell" data-costs="${escapeHtml(JSON.stringify(costs))}">${total}</td>
@@ -2040,6 +2073,7 @@ function makeEffectsInput(val) {
       {id:'spell_advanced_discount', name:'Réduc. sort avancé'},
       {id:'spell_range', name:'Portée des sorts'},
       {id:'spell_max_per_month', name:'Sorts max/mois'},
+      {id:'advanced_spell_max', name:'Places de sorts avancés'},
       {id:'variable_production', name:'Production ressource variable'},
       {id:'random_luxury', name:'Ressource de luxe aléatoire'}
     ];
@@ -2176,7 +2210,7 @@ function makeEffectsInput(val) {
         qty.placeholder = 'Quantité';
         qty.value = data.amount ?? '';
         return;
-      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month'].includes(typeSel.value)){
+      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month','advanced_spell_max'].includes(typeSel.value)){
         qty.style.display = '';
       }else if(typeSel.value === 'unlock_page'){
         pageSel.style.display = '';
@@ -2263,7 +2297,7 @@ function makeEffectsInput(val) {
         if(!isNaN(amt)){
           res.push({type, amount: amt});
         }
-      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month'].includes(type)){
+      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month','advanced_spell_max'].includes(type)){
         const amt = parseInt(rw.querySelector('input[data-role="qty"]').value,10);
         if(type && !isNaN(amt)){
           res.push({ type, amount: amt });
@@ -2293,52 +2327,15 @@ function makeEffectsInput(val) {
 }
 
 function buildTable(list, showMax = false, inv = {}, production = {}, productionDetails = {}, capacity = {}, editable = false) {
-  const {
-    buildings = {},
-    bpMap = {},
-    buildingBonuses = {},
-    buildingBonusDetails = {}
-  } = gameState;
-
-  const buildingLabelSet = new Set(Object.values(bpMap).map(bp => bp.label || bp.type));
-  const bonusSourceLabels = new Set();
-  for (const arr of Object.values(buildingBonusDetails)) {
-    for (const det of arr) bonusSourceLabels.add(det.label);
-  }
-
-  const buildingContribs = {};
-  for (const [id, bp] of Object.entries(bpMap)) {
-    const res = bp.produces;
-    if (!res) continue;
-    const info = buildings[id] || buildings[String(id)] || {};
-    const active = info.active || 0;
-    if (!active) continue;
-    const base = bp.production || 0;
-    let bonus = buildingBonuses[id] || buildingBonuses[String(id)] || 0;
-    const bonusDetails = buildingBonusDetails[id] || buildingBonusDetails[String(id)] || [];
-    if (!bonus && bonusDetails.length) {
-      bonus = bonusDetails.reduce((sum, b) => sum + b.amount, 0);
-    }
-    const per = base + bonus;
-    if (!per) continue;
-    const amount = per * active;
-    const lbl = `${active} ${bp.label || bp.type}`;
-    if (!buildingContribs[res]) buildingContribs[res] = [];
-    buildingContribs[res].push({ label: lbl, amount });
-  }
-
   let html = '<tr><th>Ressource</th><th>Quantité</th><th>Production</th>';
   if (showMax) html += '<th>Maximum</th>';
   html += '</tr>';
   for (const [key, label] of list) {
     const qty = inv[key] ?? 0;
-    const details = productionDetails[key] || [];
-    const rows = [];
-    if (buildingContribs[key]) rows.push(...buildingContribs[key]);
-    for (const d of details) {
-      if (buildingLabelSet.has(d.label) || bonusSourceLabels.has(d.label)) continue;
-      rows.push({ label: formatDetailLabel(d.label), amount: d.amount });
-    }
+    const rows = (productionDetails[key] || []).map(detail => ({
+      label: detail.building ? `${formatDetailLabel(detail.label)} → ${detail.building}` : formatDetailLabel(detail.label),
+      amount: detail.amount
+    }));
     const total =
       production[key] !== undefined
         ? production[key]
@@ -2346,7 +2343,7 @@ function buildTable(list, showMax = false, inv = {}, production = {}, production
     let prodHtml = '';
     if (total) {
       if (rows.length) {
-        const tableRows = rows.map(r => `<tr><td>${r.label}</td><td>${spanAmount(r.amount)}</td></tr>`);
+        const tableRows = rows.map(r => `<tr><td>${escapeHtml(r.label)}</td><td>${spanAmount(r.amount)}</td></tr>`);
         prodHtml = `<span class="tooltip">${spanAmount(total)}<table class="tooltip-table">${tableRows.join('')}</table></span>`;
       } else {
         prodHtml = spanAmount(total);
@@ -2412,6 +2409,8 @@ function formatEffectText(e) {
       return `Réduc. sort avancé +${e.amount}%`;
     case 'spell_range':
       return `Portée sort +${e.amount}`;
+    case 'advanced_spell_max':
+      return `Places de sorts avancés +${e.amount}`;
     case 'spell_max_per_month':
       return `Sorts max +${e.amount}/mois`;
     case 'variable_production':
@@ -2460,9 +2459,12 @@ function buildPropsTable(props, isAdmin) {
 async function castSpell(id) {
   try {
     const qtyInput = document.querySelector(`input.spell-qty[data-id="${id}"]`);
-    const amount = qtyInput ? parseInt(qtyInput.value, 10) || 0 : 0;
+    if (qtyInput && !qtyInput.reportValidity()) return;
+    const amount = qtyInput ? Number(qtyInput.value) : 0;
     const targetSelect = document.getElementById('spellTargetSelect');
     const targetSeigneurieId = targetSelect ? parseInt(targetSelect.value, 10) : 0;
+    const playerId = currentSeigneurieId;
+    const spell = currentSpells.find(s => String(s.id) === String(id));
     const payload = { id, amount, target_seigneurie_id: targetSeigneurieId };
     if (currentSeigneurieId) payload.seigneurie_id = currentSeigneurieId;
     const resp = await fetch('/api/cast_spell', {
@@ -2470,10 +2472,10 @@ async function castSpell(id) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const spell = currentSpells.find(s => String(s.id) === String(id));
+    if (currentSeigneurieId !== playerId) return;
     if (resp.ok) {
       const data = await resp.json();
-      showSpellResult(data.success, spell, amount, null, data.randomLuxury);
+      showSpellResult(data.success, spell, amount, null, data.randomLuxury, data.variableAmounts);
       await loadAndRender(currentSeigneurieId);
     } else {
       const data = await resp.json().catch(() => ({}));
@@ -2502,19 +2504,22 @@ function renderSpellInfo() {
   </table>`;
 }
 
-function renderSpells(spells) {
+function renderSpells(spells, grimoire) {
   currentSpells = spells;
   const container = document.getElementById('spellList');
   if (!container) return;
-  const rows = spells.filter(s => s.type === 'base').map(s => {
+  const playerId = currentSeigneurieId;
+  const learned = new Set(grimoire?.learned);
+  const excess = Math.max(0, learned.size - (grimoire?.capacity || 0));
+  const row = s => {
     let baseCosts = {};
     try {
       const costs = JSON.parse(s.costs || '{}');
-      const discount = gameState.basicSpellDiscount || 0;
+      const discount = (s.type === 'base' ? gameState.basicSpellDiscount : gameState.advancedSpellDiscount) || 0;
       baseCosts = Object.fromEntries(Object.entries(costs).map(([r,a]) => [r, Math.round(a * (100 - discount) / 100)]));
     } catch {}
     let costStr = formatCosts(baseCosts);
-    let effStr = s.description || '';
+    const effStr = escapeHtml(s.description || '');
     let qtyField = '';
     let varEff = null;
     try {
@@ -2524,27 +2529,100 @@ function renderSpells(spells) {
     if (varEff) {
       const baseStr = JSON.stringify(baseCosts).replace(/"/g, '&quot;');
       costStr = `<span class="spell-cost" data-id="${s.id}" data-base='${baseStr}' data-ratio="${varEff.ratio || 1}">${costStr}</span>`;
-      qtyField = `<input type="number" class="spell-qty" data-id="${s.id}" min="1" ${varEff.max ? `max="${varEff.max}"` : ''}>`;
+      const signed = s.type === 'base';
+      const bounds = varEff.max ? `max="${varEff.max}" ${signed ? `min="-${varEff.max}"` : ''}` : '';
+      qtyField = `<input type="number" class="spell-qty" data-id="${s.id}" ${bounds} ${signed ? '' : 'min="1"'}
+        aria-label="Quantité pour ${escapeHtml(s.label)}" title="${signed ? 'Une valeur négative retire des ressources à la cible.' : 'Quantité produite'}">`;
     }
-    return `<tr><td>${s.label}</td><td>${costStr}</td><td>${effStr}</td><td>${qtyField}</td><td><button class="cast-spell" data-id="${s.id}">Lancer</button></td></tr>`;
-  }).join('');
+    return `<tr><td>${escapeHtml(s.label)}</td><td>${costStr}</td><td>${effStr}</td><td>${qtyField}</td>
+      <td><button class="cast-spell" data-id="${s.id}" ${s.type === 'advanced' && excess ? 'disabled' : ''}>Lancer</button></td></tr>`;
+  };
   const targetOptions = spellTargets.map(target => {
     const isOrigin = Number(target.seigneurie_id) === Number(gameState.s && gameState.s.id);
     const distance = Number.isFinite(target.distance) ? ` · ${target.distance}` : '';
     const ownLabel = isOrigin ? ' (vous)' : '';
-    const label = `${target.barony_name || 'Baronnie inconnue'}${ownLabel}${distance}`;
+    const label = `(#${target.baronnie_id}) ${target.barony_name || 'Baronnie inconnue'}${ownLabel}${distance}`;
     return `<option value="${target.seigneurie_id}">${escapeHtml(label)}</option>`;
   }).join('');
   const targetControl = targetOptions
-    ? `<div class="spell-target-control"><label for="spellTargetSelect">Baronnie cible :</label><select id="spellTargetSelect">${targetOptions}</select><span>Portée : ${gameState.spellRange || 5}</span></div>`
+    ? `<div class="spell-target-control"><label for="spellTargetSelect">Baronnie cible :</label><select id="spellTargetSelect">${targetOptions}</select><span>Portée : ${gameState.spellRange ?? 5}</span></div>`
     : '<p class="empty-state">Aucune seigneurie à portée ne peut recevoir un sort.</p>';
-  container.innerHTML = `${targetControl}<table class="admin-table"><tr><th>Nom</th><th>Coût</th><th>Effets</th><th>Quantité</th><th></th></tr>${rows}</table>`;
+  const spellTable = rows => `<table class="admin-table"><tr><th>Nom</th><th>Coût</th><th>Effets</th><th>Quantité</th><th></th></tr>${rows}</table>`;
+  const base = spells.filter(spell => spell.type === 'base');
+  const advanced = spells.filter(spell => spell.type === 'advanced');
+  container.innerHTML = `${targetControl}
+    <section aria-labelledby="baseSpellsTitle"><h2 id="baseSpellsTitle">Sorts de base</h2>${spellTable(base.map(row).join(''))}</section>
+    <section id="grimoireSection" aria-labelledby="advancedSpellsTitle"><h2 id="advancedSpellsTitle">Sorts avancés</h2></section>`;
+  renderGrimoire(container.querySelector('#grimoireSection'), advanced, grimoire, spellTable, row, learned, excess);
   container.querySelectorAll('button.cast-spell').forEach(btn => {
-    btn.disabled = !targetOptions;
-    btn.addEventListener('click', () => castSpell(btn.dataset.id));
+    btn.disabled ||= !targetOptions;
+    btn.addEventListener('click', () => { if (currentSeigneurieId === playerId) castSpell(btn.dataset.id); });
   });
-  container.querySelectorAll('input.spell-qty').forEach(inp => {
-    inp.addEventListener('input', () => updateSpellCost(inp.dataset.id));
+  container.querySelectorAll('input.spell-qty').forEach(input => {
+    input.addEventListener('input', () => updateSpellCost(input.dataset.id));
+  });
+}
+
+function renderGrimoire(section, catalog, grimoire, spellTable, row, learned, excess) {
+  if (!grimoire) {
+    section.insertAdjacentHTML('beforeend', '<p>Le grimoire est temporairement indisponible.</p>');
+    return;
+  }
+  const known = catalog.filter(spell => learned.has(spell.id));
+  section.insertAdjacentHTML('beforeend', known.length
+    ? spellTable(known.map(row).join(''))
+    : '<p>Aucun sort avancé appris.</p>');
+  const available = catalog.filter(spell => !learned.has(spell.id));
+  if (!excess && (learned.size >= grimoire.capacity || !available.length)) return;
+
+  const form = document.createElement('form');
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  const submit = document.createElement('button');
+  submit.type = 'submit';
+  let selection;
+  if (excess) {
+    form.innerHTML = `<fieldset><legend>Choisissez ${excess} sort(s) à oublier</legend>
+      ${known.map(spell => `<label><input type="checkbox" value="${spell.id}"> ${escapeHtml(spell.label)}</label><br>`).join('')}
+      </fieldset>`;
+    submit.textContent = 'Confirmer les oublis';
+    selection = () => Array.from(form.querySelectorAll('input:checked'), input => Number(input.value));
+    form.addEventListener('change', () => { submit.disabled = selection().length !== excess; });
+    submit.disabled = true;
+  } else {
+    const select = document.createElement('select');
+    select.id = 'spellToLearn';
+    for (const spell of available) {
+      const cost = formatCosts(safeParse(spell.learning_costs, {})) || 'gratuit';
+      select.add(new Option(`${spell.label} — ${cost}`, spell.id));
+    }
+    const label = document.createElement('label');
+    label.htmlFor = select.id;
+    label.textContent = 'Sort à apprendre ';
+    form.append(label, select);
+    selection = () => [Number(select.value)];
+    submit.textContent = 'Apprendre le sort';
+  }
+  form.append(submit, status);
+  section.append(form);
+  const playerId = currentSeigneurieId;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (currentSeigneurieId !== playerId) return;
+    submit.disabled = true;
+    try {
+      const response = await fetch(`/api/grimoire/${excess ? 'forget' : 'learn'}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ seigneurie_id: playerId, spell_ids: selection() })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      if (currentSeigneurieId === playerId) await loadAndRender(playerId);
+    } catch (error) {
+      status.textContent = error.message || 'Impossible de modifier le grimoire.';
+      submit.disabled = false;
+    }
   });
 }
 
@@ -2559,8 +2637,10 @@ function updateSpellCost(id) {
   const baseCosts = JSON.parse(span.dataset.base || '{}');
   const ratio = parseFloat(span.dataset.ratio) || 1;
   const amount = parseInt(input.value, 10) || 0;
-  const discount = gameState.basicSpellDiscount || 0;
-  const pmCost = (baseCosts.points_magique || 0) + Math.ceil((amount / ratio) * (100 - discount) / 100);
+  const spell = currentSpells.find(spell => String(spell.id) === String(id));
+  const discount = (spell?.type === 'base' ? gameState.basicSpellDiscount : gameState.advancedSpellDiscount) || 0;
+  const magnitude = Math.min(Math.abs(amount), Number(input.max) || Infinity);
+  const pmCost = (baseCosts.points_magique || 0) + Math.ceil((magnitude / ratio) * (100 - discount) / 100);
   const newCosts = { ...baseCosts, points_magique: pmCost };
   span.textContent = formatCosts(newCosts);
 }
@@ -2570,7 +2650,7 @@ function formatEffectSummary(e, amount, luxuryName) {
     return `${e.amount} ${resourceLabels[e.resource] || e.resource}`;
   }
   if (e.type === 'variable_production') {
-    return `${amount} ${resourceLabels[e.resource] || e.resource}`;
+    return `${Math.abs(amount)} ${resourceLabels[e.resource] || e.resource}${amount < 0 ? ' retirés' : ''}`;
   }
   if (e.type === 'unlock_page') {
     return `Débloque ${e.page}`;
@@ -2585,7 +2665,7 @@ function formatEffectSummary(e, amount, luxuryName) {
   return e.type;
 }
 
-function showSpellResult(success, spell, amount, error, randomLuxury) {
+function showSpellResult(success, spell, amount, error, randomLuxury, variableAmounts) {
   const overlay = document.createElement('div');
   overlay.className = 'popup-overlay';
   const popup = document.createElement('div');
@@ -2597,12 +2677,16 @@ function showSpellResult(success, spell, amount, error, randomLuxury) {
   if (success) {
     const effs = safeParse(spell.effects, []);
     let luxIdx = 0;
+    let variableIdx = 0;
     const items = effs.map(e => {
       let luxName;
       if (e.type === 'random_luxury' && Array.isArray(randomLuxury)) {
         luxName = randomLuxury[luxIdx++] || null;
       }
-      return `<li>${formatEffectSummary(e, amount, luxName)}</li>`;
+      const actual = e.type === 'variable_production' ? variableAmounts?.[variableIdx++] ?? amount : amount;
+      const summary = amount < 0 && actual === 0 && e.type === 'variable_production'
+        ? 'Aucune ressource disponible à retirer.' : formatEffectSummary(e, actual, luxName);
+      return `<li>${escapeHtml(summary)}</li>`;
     }).join('');
     content.innerHTML = `<ul>${items}</ul>`;
   } else {
@@ -3249,9 +3333,23 @@ function renderTradeLimits() {
   const table = document.getElementById('tradeLimitsTable');
   if (!table || !gameState) return;
   table.innerHTML =
-    '<tr><th>Type</th><th>Effectuées</th><th>Limite par mise à jour</th></tr>' +
+    '<tr><th>Type</th><th>Effectuées</th><th title="Limite par mise à jour">Limite / MàJ</th></tr>' +
     `<tr><td>Terrestres</td><td>${gameState.landTransactions || 0}</td><td>${gameState.landTxMax || 0}</td></tr>` +
     `<tr><td>Maritimes</td><td>${gameState.navalTransactions || 0}</td><td>${gameState.navalTxMax || 0}</td></tr>`;
+}
+
+async function fetchEstablishedTradeLinks(baronyId) {
+  const query = new URLSearchParams({ barony_id: baronyId });
+  const responses = await Promise.all([
+    fetch(`/api/trade_routes?${query}`, { cache: 'no-store' }),
+    fetch(`/api/trade_lines?${query}`, { cache: 'no-store' })
+  ]);
+  if (responses.some(response => !response.ok)) throw new Error('Liaisons commerciales indisponibles.');
+  const [land, naval] = await Promise.all(responses.map(response => response.json()));
+  if (!Array.isArray(land) || !Array.isArray(naval)) throw new Error('Liaisons commerciales invalides.');
+  const touchesBarony = link => Number(link.barony_id_1) === Number(baronyId) ||
+    Number(link.barony_id_2) === Number(baronyId);
+  return { land: land.filter(touchesBarony), naval: naval.filter(touchesBarony) };
 }
 
 async function renderTradeRoutes(baronyId) {
@@ -3267,18 +3365,13 @@ async function renderTradeRoutes(baronyId) {
   currentTradeBaronyId = baronyId;
   try {
     await ensureTradeData();
-    const [landRes, seaRes] = await Promise.all([
-      fetch(`/api/trade_routes?barony_id=${baronyId}`),
-      fetch(`/api/trade_lines?barony_id=${baronyId}`)
-    ]);
-    const landRoutes = landRes.ok ? await landRes.json() : [];
-    const seaRoutes = seaRes.ok ? await seaRes.json() : [];
-    const landLinks = (Array.isArray(landRoutes) ? landRoutes : []).map(route => {
+    const { land: landRoutes, naval: seaRoutes } = await fetchEstablishedTradeLinks(baronyId);
+    const landLinks = landRoutes.map(route => {
       const partnerId = route.barony_id_1 === baronyId ? route.barony_id_2 : route.barony_id_1;
       const partner = getTradeBaronyById(partnerId) || { id: partnerId };
       return { ...route, type: 'land', partner_id: partnerId, partner_name: partner.name || '', seigneur_name: partner.seigneur_name || '', path: Array.isArray(route.path) ? route.path : [] };
     });
-    const seaLinks = (Array.isArray(seaRoutes) ? seaRoutes : []).map(line => {
+    const seaLinks = seaRoutes.map(line => {
       const partnerId = line.barony_id_1 === baronyId ? line.barony_id_2 : line.barony_id_1;
       const partner = getTradeBaronyById(partnerId) || { id: partnerId };
       return { ...line, type: 'naval', partner_id: partnerId, partner_name: partner.name || '', seigneur_name: partner.seigneur_name || '', path: Array.isArray(line.path) ? line.path : [] };
@@ -3289,7 +3382,7 @@ async function renderTradeRoutes(baronyId) {
       return partner && partner.seigneur_id ? { id: -edge.id, type: 'land', neighbor: true, barony_id_1: baronyId, barony_id_2: edge.id, partner_id: edge.id, partner_name: partner.name, seigneur_name: partner.seigneur_name || '', path: [] } : null;
     }).filter(Boolean);
     const groups = [
-      { id: 'neighbors', label: 'Voisins', links: neighbors },
+      { id: 'neighbors', label: 'Voisins sans route commerciale', links: neighbors },
       { id: 'land', label: 'Routes terrestres', links: landLinks },
       { id: 'naval', label: 'Lignes maritimes', links: seaLinks }
     ].filter(group => group.links.length);
@@ -3305,26 +3398,23 @@ async function renderTradeRoutes(baronyId) {
       const limitReached = link.type === 'land'
         ? (gameState.landTransactions >= (gameState.landTxMax || 0))
         : (gameState.navalTransactions >= (gameState.navalTxMax || 0));
-      const pathLength = link.type === 'land' ? buildFullLandPath(link).length : buildFullSeaPath(link).length;
       const quotaReason = limitReached
         ? `Quota ${link.type === 'land' ? 'terrestre' : 'maritime'} atteint : ${link.type === 'land' ? gameState.landTransactions : gameState.navalTransactions}/${link.type === 'land' ? gameState.landTxMax : gameState.navalTxMax} échanges utilisés pour cette mise à jour. Le compteur sera réinitialisé à la prochaine mise à jour.`
         : '';
       const tradeButton = `<button class="trade-btn control-btn" data-id="${link.partner_id}" data-method="${link.type}"${limitReached ? ' disabled' : ''}>Commercer</button>`;
       return `<tr class="trade-link-row" data-link-id="${link.id}" data-link-type="${link.type}">
-        <td>${link.neighbor ? 'Voisin' : link.type === 'land' ? 'Terre' : 'Mer'}</td>
         <td>${link.partner_id}</td>
         <td>${escapeHtml(link.partner_name)}</td>
         <td>${escapeHtml(link.seigneur_name)}</td>
         <td>${getTradeLinkDistance(link)}</td>
-        <td title="${escapeHtml(buildTradeLinkSummary(link))}">${pathLength}</td>
         <td>${limitReached ? `<span class="tooltip trade-action-blocked" tabindex="0" aria-label="${escapeHtml(quotaReason)}">${tradeButton}<table class="tooltip-table"><tr><td>${escapeHtml(quotaReason)}</td></tr></table></span>` : tradeButton}</td>
       </tr>`;
     }
     const sections = groups.map(group => `<tbody class="trade-group-${group.id}">
-      <tr class="trade-group-heading"><th scope="rowgroup" colspan="7">${group.label}</th></tr>
+      <tr class="trade-group-heading"><th scope="rowgroup" colspan="5">${group.label}</th></tr>
       ${group.links.map(renderLinkRow).join('')}
     </tbody>`).join('');
-    container.innerHTML = `<table class="admin-table"><thead><tr><th scope="col">Type</th><th scope="col">#</th><th scope="col">Baronnie</th><th scope="col">Propriétaire</th><th scope="col">Distance</th><th scope="col">Chemin</th><th scope="col">Action</th></tr></thead>${sections}</table>`;
+    container.innerHTML = `<table class="admin-table"><thead><tr><th scope="col">#</th><th scope="col">Baronnie</th><th scope="col">Propriétaire</th><th scope="col">Distance</th><th scope="col">Action</th></tr></thead>${sections}</table>`;
     container.querySelectorAll('.trade-link-row').forEach(row => {
       row.addEventListener('mouseenter', () => {
         const link = tradeLinksState.find(item => item.id === parseInt(row.dataset.linkId, 10) && item.type === row.dataset.linkType);
@@ -3451,29 +3541,10 @@ async function sendTransaction(baronyId, resources, reason, method) {
   }
 }
 
-async function decideTx(id, action) {
-  try {
-    const payload = { action };
-    if (currentSeigneurieId) payload.seigneurie_id = currentSeigneurieId;
-    const res = await fetch(`/api/trade_transactions/${id}/decision`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (res.ok) {
-      await loadAndRender(currentSeigneurieId);
-    } else {
-      const err = await res.json().catch(() => ({}));
-      alert(err.error || 'Erreur');
-    }
-  } catch {
-    alert('Erreur');
-  }
-}
-
 async function renderPendingTransactions() {
-  const table = document.getElementById('pendingTxTable');
-  if (!table) return;
+  const tables = document.querySelectorAll('#pendingTxTable, #commerceTxTable');
+  if (!tables.length) return;
+  const playerId = currentSeigneurieId;
   const header = '<thead><tr><th>Ressources</th><th>Origine</th><th>Mise à jour</th><th>Date</th><th>Raison</th><th>Statut</th></tr></thead>';
   try {
     const url = currentSeigneurieId
@@ -3482,31 +3553,26 @@ async function renderPendingTransactions() {
     const res = await fetch(url);
     if (!res.ok) throw new Error('Transactions indisponibles');
     const txs = await res.json();
+    if (currentSeigneurieId !== playerId) return;
     const rows = [];
     txs.forEach(tx => {
       const resSummary = Object.entries(tx.resources || {}).map(([k, v]) => `${escapeHtml(v)} ${escapeHtml(resourceLabels[k] || k)}`).join(', ');
       const origin = `${escapeHtml(tx.origin_name)} (${escapeHtml(tx.origin_barony_name)})`;
       const updateLabel = escapeHtml(tx.origin_update_label);
-      const date = `<span class="timeago" datetime="${tx.created_at}"></span>`;
-      let status;
-      if (tx.state === 'En Attente') {
-        status = `<button class="tx-open" data-id="${tx.id}">Consulter</button>`;
-      } else if (tx.state === 'Approuvée' && !tx.received) {
-        status = '<span title="Les ressources seront reçues lors de votre prochaine mise à jour.">En attente de réception</span>';
-      } else {
-        const label = tx.state === 'Approuvée' ? 'Approuvée' : 'Refusée';
-        status = `<span title="${tx.decision_time ? new Date(tx.decision_time).toLocaleString() : ''}">${label}</span>`;
-      }
+      const date = `<span class="timeago" datetime="${escapeHtml(tx.received_at || tx.created_at)}"></span>`;
+      const status = tx.received ? 'Reçu' : 'À venir';
       rows.push(`<tr><td>${resSummary}</td><td>${origin}</td><td>${updateLabel}</td><td>${date}</td><td>${escapeHtml(tx.reason)}</td><td>${status}</td></tr>`);
     });
-    table.innerHTML = `${header}<tbody>${rows.join('') || '<tr><td colspan="6" class="table-empty-state">Aucune transaction en attente.</td></tr>'}</tbody>`;
-    renderTransactionDates(table);
-    table.querySelectorAll('.tx-open').forEach(btn => {
-      btn.addEventListener('click', () => openTransactionPopup(btn.dataset.id));
-    });
+    for (const table of tables) {
+      table.innerHTML = `${header}<tbody>${rows.join('') || '<tr><td colspan="6" class="table-empty-state">Aucun envoi à venir ou reçu cette période.</td></tr>'}</tbody>`;
+      renderTransactionDates(table);
+    }
   } catch (error) {
     console.error('Erreur de chargement des transactions commerciales', error);
-    table.innerHTML = `${header}<tbody><tr><td colspan="6" class="table-empty-state prod-negative">Impossible de charger les transactions. Rechargez la page.</td></tr></tbody>`;
+    if (currentSeigneurieId !== playerId) return;
+    for (const table of tables) {
+      table.innerHTML = `${header}<tbody><tr><td colspan="6" class="table-empty-state prod-negative">Impossible de charger les transactions. Rechargez la page.</td></tr></tbody>`;
+    }
   }
 }
 
@@ -3525,17 +3591,17 @@ function initTradeHistory() {
     return `<time class="timeago" datetime="${escapeHtml(utc)}" title="${escapeHtml(title)}"></time>`;
   };
   function render() {
-    const headings = ['Sens', 'Joueur', 'Ressources', 'Raison', 'Date d’envoi', 'Date de décision', 'Statut'];
+    const headings = ['Sens', 'Joueur', 'Ressources', 'Raison', 'Date d’envoi', 'Date de réception ou de refus', 'Statut'];
     table.innerHTML = `<thead><tr>${headings.map(label => `<th>${label}</th>`).join('')}</tr></thead><tbody>${rows.map(tx => {
       const outgoing = tx.direction === 'outgoing';
       const name = outgoing ? tx.dest_name : tx.origin_name;
       const barony = outgoing ? tx.dest_barony_name : tx.origin_barony_name;
       const resources = Object.entries(tx.resources || {}).map(([key, value]) => `${escapeHtml(value)} ${escapeHtml(resourceLabels[key] || key)}`).join(', ');
       const state = tx.state === 'Approuvée' ? (tx.received ? 'Réception effectuée' : 'Acceptée — en attente de réception')
-        : tx.state === 'Refusée' ? (tx.returned ? 'Refusée — ressources retournées' : 'Refusée — ressources à récupérer') : 'En attente de décision';
+        : tx.state === 'Refusée' ? (tx.returned ? 'Refusée — ressources retournées' : 'Refusée — ressources à récupérer') : 'En attente de réception';
       const direction = `<span class="trade-history-direction ${outgoing ? 'outgoing' : 'incoming'}" role="img" aria-label="${outgoing ? 'Envoi' : 'Réception'}" title="${outgoing ? 'Envoi' : 'Réception'}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${outgoing ? 'M4 12h16M13 5l7 7-7 7' : 'M20 12H4M11 5l-7 7 7 7'}"/></svg></span>`;
       const cells = [direction, `${escapeHtml(name || 'Joueur indisponible')}${barony ? `<small>${escapeHtml(barony)}</small>` : ''}`,
-        resources || '—', escapeHtml(tx.reason || '—'), dateCell(tx.created_at), dateCell(tx.decision_time), escapeHtml(state)];
+        resources || '—', escapeHtml(tx.reason || '—'), dateCell(tx.created_at), dateCell(tx.received_at || (tx.state === 'Refusée' ? tx.decision_time : null)), escapeHtml(state)];
       return `<tr data-id="${tx.id}">${cells.map((value, index) => `<td data-label="${headings[index]}">${value}</td>`).join('')}</tr>`;
     }).join('')}</tbody>`;
     table.hidden = !rows.length;
@@ -3576,29 +3642,25 @@ function initTradeHistory() {
 
 async function openTransactionPopup(id) {
   try {
-    const res = await fetch(`/api/trade_transactions/${id}`);
+    const context = currentUser?.is_admin && currentUser.act_as_admin !== false && currentSeigneurieId
+      ? `?seigneurie_id=${encodeURIComponent(currentSeigneurieId)}` : '';
+    const res = await fetch(`/api/trade_transactions/${id}${context}`);
     if (!res.ok) throw new Error('Erreur');
     const tx = await res.json();
     const dialog = document.getElementById('txDialog');
     const content = document.getElementById('txContent');
     const buttons = document.getElementById('txButtons');
-    const refuseBtn = document.getElementById('txRefuse');
-    const acceptBtn = document.getElementById('txAccept');
     const closeBtn = document.getElementById('txClose');
     const items = Object.entries(tx.resources || {}).map(([k, v]) => `<li>${escapeHtml(v)} ${escapeHtml(resourceLabels[k] || k)}</li>`).join('');
     const typeLabel = tx.type === 'naval' ? 'cargaison' : 'caravane';
-    const currentUpdate = gameState.updateStatus && gameState.updateStatus.current;
     const originUpdate = { year: Number(tx.origin_update_year), number: Number(tx.origin_update_number) };
-    const canAcceptNow = !currentUpdate || compareUpdateStatus(currentUpdate, originUpdate) >= 0;
-    refuseBtn.style.display = 'none';
-    acceptBtn.style.display = 'none';
     closeBtn.style.display = 'none';
 
     if (tx.state === 'Refusée' && Number(tx.origin_id) === Number(currentSeigneurieId)) {
       let claim = { returned: tx.resources, lost: {} };
       if (!tx.returned) {
         try {
-          const cRes = await fetch(`/api/trade_transactions/${id}/claim`, { method: 'POST' });
+          const cRes = await fetch(`/api/trade_transactions/${id}/claim${context}`, { method: 'POST' });
           if (cRes.ok) {
             claim = await cRes.json();
             await loadAndRender(currentSeigneurieId);
@@ -3620,31 +3682,17 @@ async function openTransactionPopup(id) {
       closeBtn.style.display = '';
       closeBtn.onclick = () => dialog.close();
     } else {
-      const waitingMessage = !canAcceptNow
-        ? `<p><strong>Décision indisponible :</strong> vous pourrez accepter ou refuser cet échange à partir de ${escapeHtml(tx.origin_update_label || formatUpdateStatusLabel(originUpdate))}.</p>`
-        : '';
-      const receivedMessage = tx.state === 'Approuvée' && !tx.received
-        ? '<p>Cette transaction a ete approuvee. Les ressources seront ajoutees lors de votre prochaine mise a jour.</p>'
-        : '';
+      const arrival = tx.received ? 'Les ressources ont été reçues.' :
+        `Les ressources seront livrées à partir de ${tx.origin_update_label || formatUpdateStatusLabel(originUpdate)}.`;
       content.innerHTML = `
-        <p>Vous avez recu une ${typeLabel} de ${escapeHtml(tx.origin_name)} de la Baronnie de ${escapeHtml(tx.origin_barony_name)}.</p>
-        <p><strong>Mise a jour d'envoi :</strong> ${escapeHtml(tx.origin_update_label || formatUpdateStatusLabel(originUpdate))}</p>
-        <p><strong>Raison :</strong> ${escapeHtml(tx.reason || 'Aucune raison')}</p>
-        <p>Elle contient :</p>
+        <p>${escapeHtml(tx.origin_name)} (${escapeHtml(tx.origin_barony_name)}) vous a envoyé une ${typeLabel}.</p>
+        <p><strong>Mise à jour d’envoi</strong> ${escapeHtml(tx.origin_update_label || formatUpdateStatusLabel(originUpdate))}</p>
+        <p><strong>Raison</strong> ${escapeHtml(tx.reason || 'Aucune raison')}</p>
         <ul>${items}</ul>
-        ${waitingMessage}
-        ${receivedMessage}
-        <p>En cas de refus, les ressources seront retournees a l'envoyeur.</p>`;
+        <p>${escapeHtml(arrival)}</p>`;
       buttons.style.display = '';
-      if (tx.state === 'En Attente' && Number(tx.destination_id) === Number(currentSeigneurieId) && canAcceptNow) {
-        refuseBtn.style.display = '';
-        acceptBtn.style.display = '';
-        refuseBtn.onclick = async () => { dialog.close(); await decideTx(id, 'refuse'); };
-        acceptBtn.onclick = async () => { dialog.close(); await decideTx(id, 'accept'); };
-      } else {
-        closeBtn.style.display = '';
-        closeBtn.onclick = () => dialog.close();
-      }
+      closeBtn.style.display = '';
+      closeBtn.onclick = () => dialog.close();
     }
     dialog.showModal();
     renderTransactionDates(dialog);

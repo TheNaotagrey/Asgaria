@@ -11,6 +11,7 @@ const {
 const { validateUpdatePolicy, getUpdatePolicyBlocker } = require('../src/updatePolicy');
 const { calculateIDH, revoltRisk, resolveRevolt } = require('../src/happinessRules');
 
+const { receiveTrade } = require('../src/tradePersistence');
 const { expireOffers } = require('./auctionHouseService');
 const RULESET_VERSION = '1026-1.4-duchy-influence';
 
@@ -58,34 +59,6 @@ async function readPolicy(database, now) {
   const row = await getSql(database, 'SELECT value FROM update_policy WHERE id=1');
   return row ? validateUpdatePolicy(JSON.parse(row.value))
     : { blocked: false, limitEnabled: false, limit: getLatestUnlockedUpdate(now) };
-}
-
-async function receiveTrade(database, playerId, next, capacities, inventory, now) {
-  const received = {};
-  const overflow = {};
-  const rows = await allSql(database,
-    "SELECT * FROM trade_transactions WHERE destination_id=? AND state='Approuvée' AND COALESCE(received,0)=0",
-    [playerId]);
-  for (const row of rows) {
-    const origin = normalizeUpdatePosition({ year: Number(row.origin_update_year), number: Number(row.origin_update_number) }, now);
-    if (!Number.isInteger(origin.year) || !Number.isInteger(origin.number) ||
-        origin.number < 1 || origin.number > 10 || compareUpdatePositions(next, origin) < 0) continue;
-    for (const [resource, rawAmount] of Object.entries(safeParse(row.resources, {}))) {
-      const amount = parseInt(rawAmount, 10) || 0;
-      if (!inventaireFields.includes(resource) || amount <= 0) continue;
-      const current = Number(inventory[resource]) || 0;
-      const cap = capacities[resource];
-      const granted = typeof cap === 'number' ? Math.min(amount, Math.max(cap - current, 0)) : amount;
-      if (granted < amount) overflow[resource] = (overflow[resource] || 0) + amount - granted;
-      if (!granted) continue;
-      await runSql(database, `UPDATE inventaire SET ${resource}=${resource}+? WHERE id=?`, [granted, inventory.id]);
-      await runSql(database, 'INSERT INTO transactions (seigneurie_id,resource,amount) VALUES (?,?,?)', [playerId, resource, granted]);
-      inventory[resource] = current + granted;
-      received[resource] = (received[resource] || 0) + granted;
-    }
-    await runSql(database, 'UPDATE trade_transactions SET received=1 WHERE id=?', [row.id]);
-  }
-  return { received, overflow };
 }
 
 function presentReport(row) {

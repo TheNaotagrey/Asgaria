@@ -114,7 +114,8 @@ function calculateProjection({ player, inventory, buildings, infrastructures,
       const extra = entry.amount * (multiplier - 1);
       production[entry.resource] = (production[entry.resource] || 0) + extra;
       if (!productionDetails[entry.resource]) productionDetails[entry.resource] = [];
-      const detail = productionDetails[entry.resource].find(item => item.label === entry.label);
+      const detail = productionDetails[entry.resource].find(item =>
+        item.label === entry.label && item.building === entry.building);
       if (detail) detail.amount += extra;
       else productionDetails[entry.resource].push({ label: entry.label, amount: entry.amount * multiplier, source: entry.source });
     }

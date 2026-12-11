@@ -53,18 +53,45 @@
     const recorded = Object.prototype.hasOwnProperty.call(entry.production_choices || {}, group)
       ? entry.production_choices[group] : null;
     // Existing periods can already contain uses of either legacy recipe.
-    const used = effects.map((candidate, candidateIndex) => {
-      if (candidate.type !== 'instant_production' || productionGroup(property, candidate) !== group) return null;
+    const recipes = effects.map((candidate, candidateIndex) => ({ candidate, candidateIndex }))
+      .filter(({ candidate }) => candidate.type === 'instant_production' && productionGroup(property, candidate) === group);
+    const perInstance = recipes.every(({ candidate }) =>
+      candidate.per_building !== false && Number.isSafeInteger(Number(candidate.uses_per_month)) &&
+      Number(candidate.uses_per_month) > 0);
+    const used = recipes.map(({ candidate, candidateIndex }) => {
       const available = entry['effect_' + candidateIndex + '_remaining'];
       const limit = (Number(candidate.uses_per_month) || 0) * (candidate.per_building === false ? 1 : entry.built);
       return available == null || limit <= available ? null : { resource: candidate.resource, spent: limit - available };
     }).filter(Boolean);
+    if (perInstance) {
+      const usage = recorded?.usage || {
+        ...Object.fromEntries(used.map(({ resource, spent }) => [resource, spent])),
+        ...(recorded?.resource ? { [recorded.resource]: recorded.spent } : {})
+      };
+      const spent = Number(usage[effect.resource]) || 0;
+      const otherSlots = recipes.reduce((slots, { candidate }) => candidate.resource === effect.resource ? slots :
+        slots + Math.ceil((Number(usage[candidate.resource]) || 0) / Number(candidate.uses_per_month)), 0);
+      const remaining = Math.max(0, (activeCount - otherSlots) * recipeLimit - spent);
+      return { group, usage, spent, remaining, blocked: !remaining && otherSlots > 0 };
+    }
     const choice = recorded || (used.length === 1 ? used[0] : null);
     const blocked = choice ? choice.resource !== effect.resource : used.length > 1;
     return {
       group, blocked, spent: choice?.spent || 0,
       remaining: blocked ? 0 : recipeLimit ? Math.max(0, monthlyLimit - (choice?.spent || 0)) : null
     };
+  }
+
+  function lifetimeProductionState(effect, index, entry) {
+    const key = `effect_${index}_lifetime_produced`;
+    const maximum = effect.lifetime_max == null ? null : Number(effect.lifetime_max);
+    const produced = Number(entry[key] ?? 0);
+    const perUse = Number(effect.amount);
+    const valid = (maximum == null || (Number.isSafeInteger(maximum) && maximum >= 1)) &&
+      Number.isSafeInteger(produced) && produced >= 0 &&
+      Number.isSafeInteger(perUse) && perUse > 0;
+    const remaining = maximum == null ? null : valid ? Math.max(0, Math.floor((maximum - produced) / perUse)) : 0;
+    return { key, maximum, produced, remaining, valid };
   }
 
   function resetMonthlyUses(entries, properties) {
@@ -124,5 +151,5 @@
       ? value.replace(' ', 'T') + 'Z' : value;
   }
   return { constructionPopulationLimit, constructionWorkers, resetMonthlyUses, tradeCapacity, buildingRequirements, tradeLinkLabels, tradeLinkCount,
-    productionGroup, instantProductionState, utcTimestamp };
+    productionGroup, instantProductionState, lifetimeProductionState, utcTimestamp };
 });

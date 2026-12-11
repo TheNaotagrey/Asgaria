@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const sqlite3 = require('sqlite3');
 
-const { createTradeTransactionAtomically, createTradeLinkAtomically } = require('../src/tradePersistence');
+const { createTradeTransactionAtomically, createTradeLinkAtomically, countTradeLinks } = require('../src/tradePersistence');
 const { messagingSchema } = require('../services/messagingService');
 
 function run(database, sql, params = []) {
@@ -26,13 +26,17 @@ async function createFixture() {
   const database = new sqlite3.Database(databasePath);
   await exec(database, `
     CREATE TABLE inventaire (id INTEGER PRIMARY KEY, or_ INTEGER NOT NULL, pierre INTEGER NOT NULL);
-    CREATE TABLE players (id INTEGER PRIMARY KEY, land_transactions INTEGER NOT NULL, naval_transactions INTEGER NOT NULL, infrastructures TEXT, seigneur_id INTEGER);
+    CREATE TABLE players (id INTEGER PRIMARY KEY, land_transactions INTEGER NOT NULL, naval_transactions INTEGER NOT NULL, infrastructures TEXT, seigneur_id INTEGER, inventaire_id INTEGER, update_year INTEGER, update_number INTEGER);
+    CREATE TABLE seigneuries_info (player_id INTEGER PRIMARY KEY, baronnie_id INTEGER);
+    CREATE VIEW seigneuries AS SELECT p.*, i.baronnie_id FROM players p JOIN seigneuries_info i ON i.player_id=p.id;
+    INSERT INTO seigneuries_info VALUES (10,1),(20,2);
     CREATE TABLE users (id INTEGER PRIMARY KEY);
     CREATE TABLE seigneurs (id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT);
     CREATE TABLE infrastructure_properties (id INTEGER PRIMARY KEY, effects TEXT, restrictions TEXT);
     CREATE TABLE barony_properties (barony_id INTEGER PRIMARY KEY, effects TEXT);
     CREATE TABLE transactions (seigneurie_id INTEGER, resource TEXT, amount INTEGER);
-    CREATE TABLE trade_transactions (id INTEGER PRIMARY KEY, origin_id INTEGER, destination_id INTEGER, origin_update_year INTEGER, origin_update_number INTEGER, resources TEXT, type TEXT, state TEXT, reason TEXT, created_at TEXT, decision_time TEXT);
+    CREATE TABLE trade_transactions (id INTEGER PRIMARY KEY, origin_id INTEGER, destination_id INTEGER, origin_update_year INTEGER, origin_update_number INTEGER, resources TEXT, type TEXT, state TEXT, reason TEXT, created_at TEXT, decision_time TEXT, received INTEGER DEFAULT 0,
+      received_at TEXT, received_update_year INTEGER, received_update_number INTEGER);
     CREATE TABLE trade_routes (id INTEGER PRIMARY KEY, barony_id_1 INTEGER, barony_id_2 INTEGER, path TEXT);
     CREATE TABLE barony_connections (barony_id_1 INTEGER, barony_id_2 INTEGER, distance INTEGER);
     CREATE TABLE trade_lines (id INTEGER PRIMARY KEY, barony_id_1 INTEGER, barony_id_2 INTEGER, path TEXT);
@@ -40,9 +44,9 @@ async function createFixture() {
     INSERT INTO seigneurs VALUES (1,1,'Alice'),(2,2,'Benoît');
     ${messagingSchema}
   `);
-  await run(database, 'INSERT INTO inventaire VALUES (1,20,8)');
-  await run(database, 'INSERT INTO players VALUES (10,0,0,?,1)', ['{"1":{"built":1},"2":{"built":2}}']);
-  await run(database, "INSERT INTO players VALUES (20,0,0,'{}',2)");
+  await run(database, 'INSERT INTO inventaire VALUES (1,20,8),(2,0,0)');
+  await run(database, 'INSERT INTO players VALUES (10,0,0,?,1,1,1026,3)', ['{"1":{"built":1},"2":{"built":2}}']);
+  await run(database, "INSERT INTO players VALUES (20,0,0,'{}',2,2,1026,2)");
   await run(database, 'INSERT INTO infrastructure_properties VALUES (1,?,?)', ['[]','{}']);
   await run(database, 'INSERT INTO infrastructure_properties VALUES (2,?,?)', ['[{"type":"land_transaction_max_per_month","amount":1}]','{"infrastructures":{"1":1}}']);
   await run(database, "INSERT INTO trade_routes VALUES (1,1,2,'[]')");
@@ -84,7 +88,17 @@ test('une transaction liée débite, compte et enregistre dans une seule transac
     assert.strictEqual((await get(fixture.database, 'SELECT land_transactions FROM players WHERE id=10')).land_transactions, 1);
     assert.strictEqual((await get(fixture.database, 'SELECT COUNT(*) AS count FROM transactions')).count, 1);
     assert.strictEqual((await get(fixture.database, 'SELECT COUNT(*) AS count FROM trade_transactions')).count, 1);
-    const event = await get(fixture.database, 'SELECT * FROM character_trade_messages');
+    assert.equal((await get(fixture.database, 'SELECT received FROM trade_transactions')).received, 0);
+    assert.equal((await get(fixture.database, 'SELECT pierre FROM inventaire WHERE id=2')).pierre, 0);
+    await run(fixture.database, 'UPDATE players SET update_number=3 WHERE id=20');
+    await createTradeTransactionAtomically(fixture.databasePath, {
+      seigneurieId: 10, inventoryId: 1, startBaronyId: 1, targetBaronyId: 2,
+      resources: { pierre: 1 }, type: 'land', destinationId: 20
+    });
+    assert.equal((await get(fixture.database, 'SELECT pierre FROM inventaire WHERE id=2')).pierre, 1);
+    assert.deepEqual(await get(fixture.database, 'SELECT received,received_update_number FROM trade_transactions WHERE id=2'),
+      { received: 1, received_update_number: 3 });
+    const event = await get(fixture.database, 'SELECT * FROM character_trade_messages ORDER BY trade_id');
     assert.equal(event.kind, 'sent');
     assert.deepEqual(JSON.parse(event.event_json).resources, { pierre: 3 });
     assert.equal((await get(fixture.database, 'SELECT sender_id FROM character_messages')).sender_id, 1);
@@ -160,3 +174,14 @@ test('une liaison existante est refusée sans consommer d’or', async () => {
     await assert.rejects(createTradeTransactionAtomically(f.databasePath,{...payload,type:'naval'}),{message:'Aucune liaison commerciale valide vers cette destination'});
   } finally {await closeFixture(f);}
  });
+
+test('le prérequis commercial compte les extrémités des routes et lignes établies', async () => {
+  const fixture = await createFixture();
+  try {
+    await run(fixture.database, "INSERT INTO trade_lines VALUES (1,3,1,'[17]')");
+    await run(fixture.database, "INSERT INTO trade_routes VALUES (2,3,4,'[1]')");
+    await run(fixture.database, 'INSERT INTO barony_connections VALUES (5,1,1)');
+    assert.deepEqual(await countTradeLinks(fixture.database, 1), { land: 1, naval: 1 });
+    assert.deepEqual(await countTradeLinks(fixture.database, 5), { land: 0, naval: 0 });
+  } finally { await closeFixture(fixture); }
+});
