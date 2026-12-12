@@ -17,7 +17,7 @@ const militaryResources = [
 ];
 
 const extraResources = [
-  ['esclaves', 'Esclaves'], ['prestige', 'Prestige'], ['renommee', 'Renommée'],
+  ['domiciliations', 'Domiciliations'], ['esclaves', 'Esclaves'], ['prestige', 'Prestige'], ['renommee', 'Renommée'],
 ];
 const resourceLabels = Object.fromEntries([...basicResources, ...luxuryResources, ...militaryResources, ...extraResources]);
 const resourceSelect = Object.entries(resourceLabels).map(([id, name]) => ({ id, name }));
@@ -189,12 +189,14 @@ async function adminUpdateBaronyProps(fields) {
     });
     if (res.ok) {
       await loadAndRender(currentSeigneurieId);
-    } else {
-      alert('Mise à jour impossible');
+      return true;
     }
+    const result = await res.json().catch(() => ({}));
+    alert(result.error || 'Mise à jour impossible');
   } catch {
     alert('Mise à jour impossible');
   }
+  return false;
 }
 
 document.addEventListener('DOMContentLoaded', init);
@@ -371,8 +373,19 @@ async function readApiError(response, fallback) {
   return formatUpdateError(data, response.status) || fallback;
 }
 
-function renderUpdatePreview(inventory, production, capacities = {}, population = 0) {
-  return Object.entries(production)
+function renderUpdatePreview(inventory, production, capacities = {}, population = 0, domiciliation) {
+  const currentPopulation = Number(population) || 0;
+  const arrivals = domiciliation?.automatic ? Number(domiciliation.populationGain) || 0 : 0;
+  const arrivalPopulation = currentPopulation + arrivals;
+  const foodBalance = (Number(inventory.vivres) || 0) + (Number(production.vivres) || 0);
+  const deaths = foodBalance < 0 ? Math.min(arrivalPopulation, Math.ceil(Math.ceil(-foodBalance / 15) / 2)) : 0;
+  const nextPopulation = arrivalPopulation - deaths;
+  const populationDelta = nextPopulation - currentPopulation;
+  const populationNotes = [`Population prévue : ${nextPopulation} habitants`];
+  if (arrivals) populationNotes.push(`Domiciliations : +${arrivals}`);
+  if (deaths) populationNotes.push(`Famine : ${deaths} ${deaths === 1 ? 'mort' : 'morts'}`);
+  const populationRow = `<tr data-preview="population"><td>Population</td><td class="preview-variation ${populationDelta > 0 ? 'prod-positive' : populationDelta < 0 ? 'prod-negative' : ''}">${populationDelta > 0 ? '+' : ''}${populationDelta}</td><td class="preview-information">${escapeHtml(populationNotes.join(' · '))}</td></tr>`;
+  return populationRow + Object.entries(production)
     .filter(([, amount]) => Number(amount))
     .sort(([left], [right]) => (resourceLabels[left] || left).localeCompare(resourceLabels[right] || right, 'fr'))
     .map(([resource, amount]) => {
@@ -380,8 +393,7 @@ function renderUpdatePreview(inventory, production, capacities = {}, population 
       const projected = current + Number(amount);
       let next = Math.max(0, projected);
       const notes = [];
-      if (resource === 'vivres' && projected < 0) {
-        const deaths = Math.min(Number(population) || 0, Math.ceil(Math.ceil(-projected / 15) / 2));
+      if (resource === 'vivres' && deaths) {
         notes.push(`Famine : ${deaths} ${deaths === 1 ? 'mort' : 'morts'}`);
       }
       if (typeof capacities[resource] === 'number' && next > capacities[resource]) {
@@ -402,11 +414,12 @@ function renderUpdatePanel(updateStatus, inventory = {}, production = {}) {
   const festivalWasOpen = container.querySelector('details.festival-panel')?.open || false;
   const festivalDraft = container.querySelector('#festivalForm')
     ? Object.fromEntries(Object.keys(HappinessRules.festivalValues).map(key => [key, container.querySelector(`#festivalForm [name="${key}"]`).value])) : null;
-  const previewRows = renderUpdatePreview(inventory, production, gameState.capacities, gameState.s?.population);
+  const previewRows = renderUpdatePreview(inventory, production, gameState.capacities, gameState.s?.population, gameState.domiciliation);
   container.innerHTML = `
     <div class="update-panel-card">
       <h2 class="update-panel-value">Mise à jour : ${escapeHtml(formatUpdateStatusLabel(updateStatus.current) || updateStatus.currentLabel || '—')}</h2>
       <div class="update-next-period"><span>Prochaine mise à jour</span><strong>${escapeHtml(formatUpdateStatusLabel(updateStatus.next) || updateStatus.nextLabel || '—')}</strong></div>
+      ${renderDomiciliationMetrics()}
       ${gameState.revoltPreview ? `<p class="revolt-preview ${gameState.revoltPreview.chance ? 'revolt-warning' : 'revolt-safe'}" aria-live="polite"><strong>Risque de révolte : ${escapeHtml(gameState.revoltPreview.chance)}%</strong> · IDH prévu ${escapeHtml(gameState.revoltPreview.idh)}.${gameState.revoltPreview.reason === 'protected' ? ' Protection débutante active.' : gameState.revoltPreview.chance ? ' Consultez les conséquences dans la prévision.' : ''}</p>` : ''}
       ${blockers.length ? `<section class="update-blockers" aria-live="polite"><strong>Blocages à résoudre</strong><ul>${blockers.map(blocker => `<li>${escapeHtml(blocker.message || 'Mise à jour indisponible.')}</li>`).join('')}</ul></section>` : updateStatus.canAdvance ? '<p class="update-ready">Aucun blocage détecté. La mise à jour est disponible.</p>' : `<p class="update-blockers update-date-note">La prochaine période sera disponible à partir du ${escapeHtml(updateStatus.unlockLabel || 'la date indiquée par les organisateurs')}.</p>`}
       <div class="update-panel-actions">
@@ -418,7 +431,7 @@ function renderUpdatePanel(updateStatus, inventory = {}, production = {}) {
       <details class="update-preview"${previewWasOpen ? ' open' : ''}>
         <summary>Prévision</summary>
         <div class="update-preview-content">
-        <p class="update-preview-note">Variations après consommation et limites de stockage, hors réception des échanges.</p>
+        <p class="update-preview-note">Variations après consommation et limites de stockage, hors réception des échanges et conséquences d’une éventuelle révolte.</p>
         ${renderRevoltPreview(gameState.revoltPreview)}
         ${previewRows ? `<div class="update-preview-table-wrap"><table class="admin-table update-preview-table"><thead><tr><th>Ressource</th><th>Variation</th><th>Informations</th></tr></thead><tbody>${previewRows}</tbody></table></div>` : '<p>Aucune variation prévue.</p>'}
         </div>
@@ -431,6 +444,7 @@ function renderUpdatePanel(updateStatus, inventory = {}, production = {}) {
   }
   const reportBtn = document.getElementById('latestUpdateReportBtn');
   if (reportBtn) reportBtn.addEventListener('click', openLatestUpdateReport);
+  initDomiciliationControls(container);
   initFestivalForm();
   const festivalForm = container.querySelector('#festivalForm');
   if (festivalDraft && festivalForm) {
@@ -460,14 +474,14 @@ function renderRevoltPreview(risk) {
 
 function previewTaxRate(rate) {
   const previousRate = Number(gameState.s.tax_rate) || 0;
-  const population = Number(gameState.s.population) || 0;
+  const population = (Number(gameState.s.population) || 0) + (gameState.domiciliation?.automatic ? gameState.domiciliation.populationGain : 0);
   gameState.production.or_ = (Number(gameState.production.or_) || 0)
     + Math.floor(population * rate / 100) - Math.floor(population * previousRate / 100);
   gameState.s = { ...gameState.s, tax_rate: rate };
-  gameState.revoltPreview = HappinessRules.updateHappinessPreview({ player: gameState.s,
+  gameState.revoltPreview = HappinessRules.updateHappinessPreview({ player: { ...gameState.s, population, beginner_protection: population >= 120 ? 0 : gameState.s.beginner_protection },
     inventory: gameState.inv, infrastructures: gameState.infrastructures,
     buildingProperties: Object.values(gameState.bpMap), infrastructureProperties: Object.values(gameState.ipMap), lord: gameState.lord, barony: gameState.barony,
-    baronyProperties: gameState.baronyProps, festivalBonus: gameState.festival?.bonus || 0,
+    baronyProperties: gameState.effectProperties || gameState.baronyProps, festivalBonus: gameState.festival?.bonus || 0,
     projection: { production: gameState.production, capacities: gameState.capacities } });
   renderUpdatePanel(gameState.updateStatus, gameState.inv, gameState.production);
 }
@@ -494,7 +508,7 @@ function initFestivalForm() {
     const risk = gameState.revoltPreview ? HappinessRules.updateHappinessPreview({
       player: gameState.s, inventory: remaining, infrastructures: gameState.infrastructures,
       buildingProperties: Object.values(gameState.bpMap), infrastructureProperties: Object.values(gameState.ipMap), lord: gameState.lord, barony: gameState.barony,
-      baronyProperties: gameState.baronyProps, festivalBonus: quote.bonus,
+      baronyProperties: gameState.effectProperties || gameState.baronyProps, festivalBonus: quote.bonus,
       projection: { production: gameState.production, capacities: gameState.capacities }
     }) : null;
     form.querySelector('#festivalQuote').textContent = `Valeur : ${quote.value} points. Bonus : +${quote.bonus} IDH. Seuils à dépasser : ${quote.thresholds.join(', ')}.${risk ? ` Risque après fête : ${risk.chance}%.` : ''}`;
@@ -797,6 +811,8 @@ async function loadAndRender(seigneurieId) {
     const updateStatus = data.updateStatus || null;
     gameState = { s, employment, employmentDetails, buildings, infrastructures, bpMap, ipMap, buildingBonuses, buildingBonusDetails, productionDetails, production: data.production || {}, spellSuccess, basicSpellDiscount, advancedSpellDiscount, spellRange, spellMax, spellsCast, landTxMax, navalTxMax, landTransactions, navalTransactions, spellSuccessDetails, basicSpellDiscountDetails, advancedSpellDiscountDetails, spellRangeDetails, spellMaxDetails, inv, capacities, isAdmin, baronyProps, updateStatus };
 
+    gameState.domiciliation = data.domiciliation;
+    gameState.effectProperties = data.playerEffectProperties || baronyProps;
     Object.assign(gameState, { lord: data.seigneur || {}, barony: data.barony,
       festival: data.festival || null, revoltPreview: data.revoltPreview || null });
     await renderTradeRoutes(barony.id);
@@ -874,6 +890,7 @@ async function loadAndRender(seigneurieId) {
     }
     const nextFestivalDetails = document.querySelector('details.festival-panel');
     if (nextFestivalDetails && festivalWasOpen) nextFestivalDetails.open = true;
+
 
     const popSummary = document.getElementById('populationSummary');
     let employedHtml = employment.employed;
@@ -1005,6 +1022,8 @@ async function loadAndRender(seigneurieId) {
     if (ostTable) {
       ostTable.innerHTML = buildTable(militaryResources, true, inv, production, productionDetails, capacities, isAdmin);
     }
+
+    renderDomiciliationRecruitment();
 
     if(isAdmin){
       document.querySelectorAll('.resource-input').forEach(inp => {
@@ -1804,11 +1823,12 @@ function openEffectsEditor() {
   overlay.appendChild(popup);
   document.body.appendChild(overlay);
   cancelBtn.addEventListener('click', () => overlay.remove());
-  saveBtn.addEventListener('click', () => {
-    const val = editor.getValue();
-    gameState.baronyProps.effects = val;
-    adminUpdateBaronyProps({ effects: val });
-    overlay.remove();
+  saveBtn.addEventListener('click', async () => {
+    if (!editor.validate()) return;
+    saveBtn.disabled = true;
+    const saved = await adminUpdateBaronyProps({ effects: editor.getValue() });
+    if (saved) overlay.remove();
+    else saveBtn.disabled = false;
   });
 }
 
@@ -1873,457 +1893,9 @@ function createCostEditor(val) {
   return container;
 }
 
-function openInstantProductionPopup(initial, onSave) {
-  const overlay = document.createElement('div');
-  overlay.className = 'popup-overlay';
-  const popup = document.createElement('div');
-  popup.className = 'popup';
-
-  const resDiv = document.createElement('div');
-  const resLabel = document.createElement('label');
-  resLabel.textContent = 'Ressource';
-  const resSel = document.createElement('select');
-  const blank = document.createElement('option');
-  blank.value = '';
-  resSel.appendChild(blank);
-  resourceSelect.forEach(o => {
-    const op = document.createElement('option');
-    op.value = o.id;
-    op.textContent = o.name;
-    if (initial.resource === o.id) op.selected = true;
-    resSel.appendChild(op);
-  });
-  resDiv.appendChild(resLabel);
-  resDiv.appendChild(resSel);
-
-  const amtDiv = document.createElement('div');
-  const amtLabel = document.createElement('label');
-  amtLabel.textContent = 'Quantité';
-  const amtInput = document.createElement('input');
-  amtInput.type = 'number';
-  amtInput.min = '0';
-  amtInput.value = initial.amount ?? '';
-  amtDiv.appendChild(amtLabel);
-  amtDiv.appendChild(amtInput);
-
-  const usesDiv = document.createElement('div');
-  const usesLabel = document.createElement('label');
-  usesLabel.textContent = 'Utilisations/mois';
-  const usesInput = document.createElement('input');
-  usesInput.type = 'number';
-  usesInput.min = '0';
-  usesInput.value = initial.uses_per_month ?? '';
-  usesDiv.appendChild(usesLabel);
-  usesDiv.appendChild(usesInput);
-
-  const perDiv = document.createElement('div');
-  const perLabel = document.createElement('label');
-  perLabel.textContent = 'Par bâtiment';
-  const perInput = document.createElement('input');
-  perInput.type = 'checkbox';
-  perInput.checked = initial.per_building !== false;
-  perDiv.appendChild(perLabel);
-  perDiv.appendChild(perInput);
-
-  const costDiv = document.createElement('div');
-  const costLabel = document.createElement('label');
-  costLabel.textContent = 'Coûts';
-  const costEditor = createCostEditor(initial.costs ? JSON.stringify(initial.costs) : '{}');
-  costDiv.appendChild(costLabel);
-  costDiv.appendChild(costEditor);
-
-  popup.appendChild(resDiv);
-  popup.appendChild(amtDiv);
-  popup.appendChild(usesDiv);
-  popup.appendChild(perDiv);
-  popup.appendChild(costDiv);
-
-  const btnRow = document.createElement('div');
-  const saveBtn = document.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.textContent = 'Valider';
-  const cancelBtn = document.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.textContent = 'Annuler';
-  btnRow.appendChild(saveBtn);
-  btnRow.appendChild(cancelBtn);
-  popup.appendChild(btnRow);
-
-  overlay.appendChild(popup);
-  document.body.appendChild(overlay);
-
-  cancelBtn.addEventListener('click', () => overlay.remove());
-  saveBtn.addEventListener('click', () => {
-    let costs = {};
-    try {
-      costs = JSON.parse(costEditor.getValue() || '{}');
-    } catch (e) {
-      costs = {};
-    }
-    onSave({
-      resource: resSel.value,
-      amount: parseInt(amtInput.value, 10) || 0,
-      uses_per_month: parseInt(usesInput.value, 10) || 0,
-      per_building: perInput.checked,
-      costs,
-    });
-    overlay.remove();
-  });
-}
-
-function openVariableWorkersPopup(initial, onSave) {
-  const overlay = document.createElement('div');
-  overlay.className = 'popup-overlay';
-  const popup = document.createElement('div');
-  popup.className = 'popup';
-
-  const resDiv = document.createElement('div');
-  const resLabel = document.createElement('label');
-  resLabel.textContent = 'Ressource';
-  const resSel = document.createElement('select');
-  const blank = document.createElement('option');
-  blank.value = '';
-  resSel.appendChild(blank);
-  resourceSelect.forEach(o => {
-    const op = document.createElement('option');
-    op.value = o.id;
-    op.textContent = o.name;
-    if (initial.resource === o.id) op.selected = true;
-    resSel.appendChild(op);
-  });
-  resDiv.appendChild(resLabel);
-  resDiv.appendChild(resSel);
-
-  const amtDiv = document.createElement('div');
-  const amtLabel = document.createElement('label');
-  amtLabel.textContent = 'Production / travailleur';
-  const amtInput = document.createElement('input');
-  amtInput.type = 'number';
-  amtInput.min = '0';
-  amtInput.value = initial.amount ?? '';
-  amtDiv.appendChild(amtLabel);
-  amtDiv.appendChild(amtInput);
-
-  const maxDiv = document.createElement('div');
-  const maxLabel = document.createElement('label');
-  maxLabel.textContent = 'Max travailleurs';
-  const maxInput = document.createElement('input');
-  maxInput.type = 'number';
-  maxInput.min = '0';
-  maxInput.value = initial.max_workers ?? '';
-  maxDiv.appendChild(maxLabel);
-  maxDiv.appendChild(maxInput);
-
-  popup.appendChild(resDiv);
-  popup.appendChild(amtDiv);
-  popup.appendChild(maxDiv);
-
-  const btnRow = document.createElement('div');
-  const saveBtn = document.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.textContent = 'Valider';
-  const cancelBtn = document.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.textContent = 'Annuler';
-  btnRow.appendChild(saveBtn);
-  btnRow.appendChild(cancelBtn);
-  popup.appendChild(btnRow);
-
-  overlay.appendChild(popup);
-  document.body.appendChild(overlay);
-
-  cancelBtn.addEventListener('click', () => overlay.remove());
-  saveBtn.addEventListener('click', () => {
-    onSave({
-      resource: resSel.value,
-      amount: parseInt(amtInput.value, 10) || 0,
-      max_workers: parseInt(maxInput.value, 10) || 0,
-    });
-    overlay.remove();
-  });
-}
-
-function makeEffectsInput(val) {
-  const container = document.createElement('div');
-  const list = document.createElement('div');
-  container.appendChild(list);
-  const addBtn = document.createElement('button');
-  addBtn.type = 'button';
-  addBtn.textContent = '+';
-  container.appendChild(addBtn);
-  function addRow(type = '', data = {}) {
-    const row = document.createElement('div');
-    row.className = 'effect-row';
-    const typeSel = document.createElement('select');
-    typeSel.dataset.role = 'type';
-    const blank = document.createElement('option');
-    blank.value = '';
-    typeSel.appendChild(blank);
-    let typeOptions = [
-      {id:'storage', name:'Stockage'},
-      {id:'production', name:'Production ressource'},
-      {id:'building_production', name:'Prod. bâtiment'},
-      {id:'infra_production', name:'Mult. infrastructure'},
-      {id:'idh', name:'IDH'},
-      {id:'instant_production', name:'Prod. instantanée'},
-      {id:'variable_workers', name:'Travailleurs variables'},
-      {id:'unlock_page', name:'Débloque page'},
-      {id:'spell_success', name:'Réussite de sort'},
-      {id:'spell_basic_discount', name:'Réduc. sort basique'},
-      {id:'spell_advanced_discount', name:'Réduc. sort avancé'},
-      {id:'spell_range', name:'Portée des sorts'},
-      {id:'spell_max_per_month', name:'Sorts max/mois'},
-      {id:'advanced_spell_max', name:'Places de sorts avancés'},
-      {id:'variable_production', name:'Production ressource variable'},
-      {id:'random_luxury', name:'Ressource de luxe aléatoire'}
-    ];
-    typeOptions.forEach(o=>{
-      const op = document.createElement('option');
-      op.value = o.id;
-      op.textContent = o.name;
-      if(o.id === type) op.selected = true;
-      typeSel.appendChild(op);
-    });
-    const targetSel = document.createElement('select');
-    targetSel.dataset.role = 'target';
-    const pageSel = document.createElement('select');
-    pageSel.dataset.role = 'page';
-    const blankPage = document.createElement('option');
-    blankPage.value = '';
-    pageSel.appendChild(blankPage);
-    pageSelect.forEach(o=>{
-      const op = document.createElement('option');
-      op.value = o.id;
-      op.textContent = o.name;
-      pageSel.appendChild(op);
-    });
-    const qty = document.createElement('input');
-    qty.type = 'number';
-    qty.min = '0';
-    qty.step = 'any';
-    qty.dataset.role = 'qty';
-    const maxInput = document.createElement('input');
-    maxInput.type = 'number';
-    maxInput.min = '0';
-    maxInput.dataset.role = 'max';
-    const dataInput = document.createElement('input');
-    dataInput.type = 'hidden';
-    dataInput.dataset.role = 'data';
-    const summarySpan = document.createElement('span');
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.textContent = 'Définir';
-
-    function updateSummary(){
-      summarySpan.textContent = '';
-      try{
-        const d = JSON.parse(dataInput.value || '{}');
-        if(typeSel.value === 'instant_production'){
-          if(d.resource && d.amount){
-            const resObj = resourceSelect.find(r=>r.id === d.resource);
-            const costCount = d.costs ? Object.keys(d.costs).length : 0;
-            const usesTxt = d.uses_per_month ? `, ${d.uses_per_month}/mois${d.per_building === false ? ' total' : '/bât'}` : '';
-            summarySpan.textContent = `${d.amount} ${resObj ? resObj.name : d.resource}` +
-              usesTxt +
-              (costCount ? `, coûts: ${costCount}` : '');
-          }
-        }else if(typeSel.value === 'variable_workers'){
-          if(d.resource && d.amount && d.max_workers != null){
-            const resObj = resourceSelect.find(r=>r.id === d.resource);
-            summarySpan.textContent = `${d.amount} ${resObj ? resObj.name : d.resource} /travailleur, max ${d.max_workers}`;
-          }
-        }
-      }catch(e){
-        summarySpan.textContent = '';
-      }
-    }
-
-    editBtn.addEventListener('click', ()=>{
-      let init = {};
-      try{ init = JSON.parse(dataInput.value || '{}'); }catch(e){ init = {}; }
-      if(typeSel.value === 'instant_production'){
-        openInstantProductionPopup(init, d=>{ dataInput.value = JSON.stringify(d); updateSummary(); });
-      }else if(typeSel.value === 'variable_workers'){
-        openVariableWorkersPopup(init, d=>{ dataInput.value = JSON.stringify(d); updateSummary(); });
-      }
-    });
-
-    function populateFields(){
-      targetSel.innerHTML = '';
-      const blankRes = document.createElement('option');
-      blankRes.value = '';
-      targetSel.appendChild(blankRes);
-      targetSel.style.display = 'none';
-      pageSel.style.display = 'none';
-      qty.style.display = 'none';
-      maxInput.style.display = 'none';
-      summarySpan.style.display = 'none';
-      editBtn.style.display = 'none';
-      if(typeSel.value === 'building_production'){
-        buildingPropsSelect.forEach(o=>{
-          const op = document.createElement('option');
-          op.value = o.id;
-          op.textContent = o.name;
-          if(String(o.id) === String(data.building)) op.selected = true;
-          targetSel.appendChild(op);
-        });
-        targetSel.style.display = '';
-        qty.style.display = '';
-      }else if(typeSel.value === 'infra_production'){
-        infraPropsSelect.forEach(o=>{
-          const op = document.createElement('option');
-          op.value = o.id;
-          op.textContent = o.name;
-          if(String(o.id) === String(data.infrastructure)) op.selected = true;
-          targetSel.appendChild(op);
-        });
-        targetSel.style.display = '';
-        qty.style.display = '';
-      }else if(typeSel.value === 'instant_production'){
-        summarySpan.style.display = '';
-        editBtn.style.display = '';
-        if(data.resource){ dataInput.value = JSON.stringify(data); updateSummary(); }
-        else { dataInput.value = ''; updateSummary(); }
-      }else if(typeSel.value === 'variable_workers'){
-        summarySpan.style.display = '';
-        editBtn.style.display = '';
-        if(data.resource){ dataInput.value = JSON.stringify(data); updateSummary(); }
-        else { dataInput.value = ''; updateSummary(); }
-      }else if(typeSel.value === 'variable_production'){
-        resourceSelect.forEach(o=>{
-          const op = document.createElement('option');
-          op.value = o.id;
-          op.textContent = o.name;
-          if(String(o.id) === String(data.resource)) op.selected = true;
-          targetSel.appendChild(op);
-        });
-        targetSel.style.display = '';
-        qty.style.display = '';
-        maxInput.style.display = '';
-        qty.placeholder = 'Ratio';
-        maxInput.placeholder = 'Max';
-        qty.value = data.ratio ?? '';
-        maxInput.value = data.max ?? '';
-        return;
-      }else if(typeSel.value === 'random_luxury'){
-        qty.style.display = '';
-        qty.placeholder = 'Quantité';
-        qty.value = data.amount ?? '';
-        return;
-      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month','advanced_spell_max'].includes(typeSel.value)){
-        qty.style.display = '';
-      }else if(typeSel.value === 'unlock_page'){
-        pageSel.style.display = '';
-        pageSel.value = data.page || '';
-      }else{
-        resourceSelect.forEach(o=>{
-          const op = document.createElement('option');
-          op.value = o.id;
-          op.textContent = o.name;
-          if(String(o.id) === String(data.resource)) op.selected = true;
-          targetSel.appendChild(op);
-        });
-        targetSel.style.display = '';
-        qty.style.display = '';
-      }
-      qty.placeholder = '';
-      maxInput.placeholder = '';
-      qty.value = data.amount ?? '';
-    }
-    populateFields();
-    typeSel.addEventListener('change', ()=>{
-      data = {};
-      populateFields();
-      if(typeSel.value === 'instant_production' || typeSel.value === 'variable_workers') editBtn.click();
-    });
-    const removeBtn = document.createElement('button');
-    removeBtn.type = 'button';
-    removeBtn.textContent = '-';
-    removeBtn.addEventListener('click', ()=> row.remove());
-    row.appendChild(typeSel);
-    row.appendChild(targetSel);
-    row.appendChild(pageSel);
-    row.appendChild(qty);
-    row.appendChild(maxInput);
-    row.appendChild(summarySpan);
-    row.appendChild(editBtn);
-    row.appendChild(dataInput);
-    row.appendChild(removeBtn);
-    list.appendChild(row);
-  }
-  addBtn.addEventListener('click', ()=> addRow());
-  try{
-    const arr = JSON.parse(val || '[]');
-    if(Array.isArray(arr) && arr.length){
-      arr.forEach(e=> addRow(e.type, e));
-    }else{
-      addRow();
-    }
-  }catch(e){
-    addRow();
-  }
-  container.getValue = ()=>{
-    const res = [];
-    list.querySelectorAll('.effect-row').forEach(rw=>{
-      const type = rw.querySelector('select[data-role="type"]').value;
-      if(type === 'instant_production'){
-        let data = {};
-        try{ data = JSON.parse(rw.querySelector('input[data-role="data"]').value || '{}'); }catch(e){ data = {}; }
-        if(data.resource && data.amount){
-          res.push({
-            type,
-            resource: data.resource,
-            amount: data.amount,
-            uses_per_month: data.uses_per_month || 0,
-            per_building: data.per_building !== false,
-            costs: data.costs || {}
-          });
-        }
-      }else if(type === 'variable_workers'){
-        let data = {};
-        try{ data = JSON.parse(rw.querySelector('input[data-role="data"]').value || '{}'); }catch(e){ data = {}; }
-        if(data.resource && data.amount && data.max_workers != null){
-          res.push({type, resource: data.resource, amount: data.amount, max_workers: data.max_workers});
-        }
-      }else if(type === 'variable_production'){
-        const resource = rw.querySelector('select[data-role="target"]').value;
-        const ratio = parseFloat(rw.querySelector('input[data-role="qty"]').value);
-        const max = parseInt(rw.querySelector('input[data-role="max"]').value,10);
-        if(resource && !isNaN(ratio) && !isNaN(max)){
-          res.push({type, resource, ratio, max});
-        }
-      }else if(type === 'random_luxury'){
-        const amt = parseInt(rw.querySelector('input[data-role="qty"]').value,10);
-        if(!isNaN(amt)){
-          res.push({type, amount: amt});
-        }
-      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month','advanced_spell_max'].includes(type)){
-        const amt = parseInt(rw.querySelector('input[data-role="qty"]').value,10);
-        if(type && !isNaN(amt)){
-          res.push({ type, amount: amt });
-        }
-      }else if(type === 'unlock_page'){
-        const page = rw.querySelector('select[data-role="page"]').value;
-        if(page){
-          res.push({type, page});
-        }
-      }else{
-        const target = rw.querySelector('select[data-role="target"]').value;
-        const amt = parseInt(rw.querySelector('input[data-role="qty"]').value,10);
-        if(type && target && amt){
-          if(type === 'building_production'){
-            res.push({type, building: target, amount: amt});
-          }else if(type === 'infra_production'){
-            res.push({type, infrastructure: target, amount: amt});
-          }else{
-            res.push({type, resource: target, amount: amt});
-          }
-        }
-      }
-    });
-    return JSON.stringify(res);
-  };
-  return container;
+function makeEffectsInput(val, context = 'barony') {
+  return EffectEditor.create(val, { context, resources: resourceSelect, pages: pageSelect,
+    buildings: buildingPropsSelect, infrastructures: infraPropsSelect, createCostEditor });
 }
 
 function buildTable(list, showMax = false, inv = {}, production = {}, productionDetails = {}, capacity = {}, editable = false) {
@@ -2377,6 +1949,7 @@ function formatRestriction(name, qty) {
 
 function formatEffectText(e) {
   if (!e || typeof e !== 'object') return '';
+  if (e.type === 'domiciliation_bonus') return `Bonus domiciliation : +${e.amount} habitants par carte`;
   if (AuctionRules.effectLabels[e.type]) return `${AuctionRules.effectLabels[e.type]} : ${e.amount}${e.type.endsWith('_discount') ? ' points' : e.type === 'auction_duration_bonus' ? ' périodes' : ''}`;
   switch (e.type) {
     case 'storage':
@@ -3472,7 +3045,7 @@ function showTradeDialog(seigneurName, methods) {
       const blank = document.createElement('option');
       blank.value = '';
       sel.appendChild(blank);
-      resourceSelect.forEach(o => {
+      resourceSelect.filter(o => o.id !== 'domiciliations' || gameState.s.type === 'mercenaire').forEach(o => {
         const op = document.createElement('option');
         op.value = o.id;
         op.textContent = o.name;
@@ -3861,4 +3434,65 @@ function buildTooltipValue(val, details, suffix = '') {
   const rows = details
     .map(d => `<tr><td>${formatDetailLabel(d.label)}</td><td>${spanAmount(d.amount, suffix)}</td></tr>`).join('');
   return `<div class="tooltip">${val}<table class="tooltip-table">${rows}</table></div>`;
+}
+
+function renderDomiciliationMetrics() {
+  const q = gameState.domiciliation;
+  if (!q) return '';
+  const details = [{ label: 'Base', amount: q.base }, ...(q.bonusDetails || [])];
+  const tooltipRows = details.map(detail => `<tr><td>${escapeHtml(detail.label)}</td><td>${spanAmount(detail.amount)}</td></tr>`).join('');
+  return `<dl class="update-domiciliations">
+    <div><dt>Cartes de domiciliation</dt><dd>${gameState.isAdmin ? `<input id="domiciliationStock" aria-label="Cartes de domiciliation" type="number" min="0" step="1" value="${q.cards}" required>` : `<span data-domiciliation="stock">${q.cards}</span>`}</dd></div>
+    <div><dt>${q.automatic ? 'Habitants par carte' : 'Miliciens par carte'}</dt><dd><span class="tooltip" tabindex="0" aria-label="Détail du rendement par carte">${q.perCard}<table class="tooltip-table">${tooltipRows}</table></span></dd></div>
+    <div><dt>Gain de population</dt><dd><span class="tooltip" tabindex="0" aria-label="Détail du gain de population">+${q.automatic ? q.populationGain : 0}<table class="tooltip-table"><tr><td>${q.automatic ? `${q.cards} cartes × ${q.perCard} habitants. Les nouveaux habitants consomment des vivres dès leur arrivée.` : 'Recrutement volontaire dans l’onglet Ost. Les cartes sont conservées à la mise à jour.'}</td></tr></table></span></dd></div>
+  </dl><p class="domiciliation-status" role="status" hidden></p>`;
+}
+
+function renderDomiciliationRecruitment() {
+  const ost = document.getElementById('tab-ost');
+  if (!ost) return;
+  ost.querySelector('.domiciliation-recruitment')?.remove();
+  const q = gameState.domiciliation;
+  if (!q || q.automatic) return;
+  const section = document.createElement('section');
+  section.className = 'domiciliation-recruitment';
+  section.innerHTML = `<h2>Recrutement de miliciens</h2><p>Miliciens recrutés : ${q.miliciens || 0}. Une carte permet de recruter ${q.perCard} miliciens.</p>
+    <form id="domiciliationConvert"><label>Cartes à convertir <input name="amount" type="number" min="1" max="${q.cards}" step="1" value="1" required></label><button type="submit" class="control-btn" ${q.cards ? '' : 'disabled'}>Recruter des miliciens</button></form><p class="domiciliation-status" role="status" hidden></p>`;
+  ost.appendChild(section);
+  initDomiciliationControls(section);
+}
+
+function initDomiciliationControls(container) {
+  const q = gameState.domiciliation;
+  if (!q) return;
+  const version = gestionLoadVersion, context = currentSeigneurieId;
+  const save = async (input, method, suffix, button) => {
+    if (!input.reportValidity()) return;
+    const amount = Number(input.value);
+    if (method === 'PUT' && amount === q.cards) return;
+    input.disabled = true;
+    if (button) button.disabled = true;
+    const status = container.querySelector('.domiciliation-status');
+    status.hidden = true;
+    try {
+      const body = { amount, expected: q.cards };
+      if (gameState.isAdmin && context) body.seigneurie_id = context;
+      if (method !== 'PUT') body.expected_update = { year: Number(gameState.s.update_year), number: Number(gameState.s.update_number) };
+      const response = await fetch('/api/seigneurie/domiciliations' + suffix, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Opération impossible.');
+      if (version === gestionLoadVersion) await loadAndRender(context);
+    } catch (error) {
+      if (version === gestionLoadVersion && status.isConnected) { status.textContent = error.message; status.hidden = false; }
+    } finally {
+      if (input.isConnected) input.disabled = false;
+      if (button?.isConnected) button.disabled = !q.cards;
+    }
+  };
+  container.querySelector('#domiciliationStock')?.addEventListener('change', event => save(event.currentTarget, 'PUT', ''));
+  container.querySelector('#domiciliationConvert')?.addEventListener('submit', event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (form.reportValidity()) save(form.elements.amount, 'POST', '/convert', form.querySelector('button'));
+  });
 }

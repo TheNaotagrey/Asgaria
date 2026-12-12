@@ -869,11 +869,12 @@ test('main map culture ranking reads canonical ViewModel baronies', () => {
   const viewerSource = fs.readFileSync(path.join(__dirname, '..', 'viewer.js'), 'utf8');
   const updateCultureBody = viewerSource.match(/function updateCultureRankingPanel\(\) \{([\s\S]*?)\n  \}/)?.[1] || '';
 
-  assert.strictEqual(viewerSource.includes('const cultureRankConfig = ['), true);
+  assert.strictEqual(viewerSource.includes('const cultureRankConfig = CultureRanking.cultureRankConfig;'), true);
   assert.strictEqual(viewerSource.includes('const duchyPietyTitleBonusConfig = ['), true);
-  assert.strictEqual(updateCultureBody.includes('getVm()?.baronies?.list'), true);
-  assert.strictEqual(updateCultureBody.includes('info?.culture'), true);
-  assert.strictEqual(viewerSource.includes("getSeigneurEntity(seigneurId)?.highestTitleRank || 'barony'"), true);
+  assert.strictEqual(updateCultureBody.includes('CultureRanking.calculateCultureRanking(getVm())'), true);
+  const rankingSource = fs.readFileSync(path.join(__dirname, '..', 'src/cultureRanking.js'), 'utf8');
+  assert.strictEqual(rankingSource.includes('info?.culture'), true);
+  assert.strictEqual(rankingSource.includes("vm.seigneurs.byId[seigneurId]?.highestTitleRank || 'barony'"), true);
 });
 
 test('main map title panels render subtitle entities from ViewModel in the active mode', () => {

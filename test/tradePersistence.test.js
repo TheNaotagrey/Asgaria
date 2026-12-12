@@ -58,6 +58,38 @@ async function closeFixture(fixture) {
   fs.rmSync(fixture.directory, { recursive: true, force: true });
 }
 
+test('les effets contextuels de la baronnie de départ sont relus pour le quota commercial',async()=>{
+  const f=await createFixture();
+  try {
+    await run(f.database,'INSERT INTO barony_properties VALUES (1,?)',['[{"type":"land_transaction_max_per_month","amount":1}]']);
+    await run(f.database,'UPDATE players SET land_transactions=2 WHERE id=10');
+    const payload={seigneurieId:10,inventoryId:1,startBaronyId:1,targetBaronyId:2,destinationId:20,type:'land',resources:{pierre:1}};
+    await createTradeTransactionAtomically(f.databasePath,payload);
+    assert.equal((await get(f.database,'SELECT land_transactions FROM players WHERE id=10')).land_transactions,3);
+    await assert.rejects(createTradeTransactionAtomically(f.databasePath,payload),/Limite de transactions/);
+  } finally {await closeFixture(f);}
+});
+
+test('domiciliations : seul le mercenaire peut envoyer, avec débit et livraison atomiques', async () => {
+  const f = await createFixture();
+  try {
+    await run(f.database, "ALTER TABLE players ADD COLUMN type TEXT DEFAULT 'seigneur'");
+    await run(f.database, 'ALTER TABLE inventaire ADD COLUMN domiciliations INTEGER DEFAULT 0');
+    await run(f.database, 'UPDATE inventaire SET domiciliations=3 WHERE id=1');
+    const payload = { seigneurieId:10, inventoryId:1, startBaronyId:1,targetBaronyId:2,
+      destinationId:20,type:'land',resources:{domiciliations:2} };
+    await assert.rejects(createTradeTransactionAtomically(f.databasePath,payload),/Seuls les mercenaires/);
+    assert.equal((await get(f.database,'SELECT land_transactions FROM players WHERE id=10')).land_transactions,0);
+    await run(f.database,"UPDATE players SET type='mercenaire' WHERE id=10");
+    await run(f.database,'UPDATE players SET update_number=3 WHERE id=20');
+    await createTradeTransactionAtomically(f.databasePath,payload);
+    assert.equal((await get(f.database,'SELECT domiciliations FROM inventaire WHERE id=1')).domiciliations,1);
+    assert.equal((await get(f.database,'SELECT domiciliations FROM inventaire WHERE id=2')).domiciliations,2);
+    await assert.rejects(createTradeTransactionAtomically(f.databasePath,payload),/Ressources insuffisantes/);
+    assert.equal((await get(f.database,'SELECT COUNT(*) AS n FROM trade_transactions')).n,1);
+  } finally { await closeFixture(f); }
+});
+
 test('une transaction sans liaison est refusée sans modifier les ressources', async () => {
   const fixture = await createFixture();
   try {

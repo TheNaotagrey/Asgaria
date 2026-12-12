@@ -113,6 +113,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (optional) { const blank = el('option', 'Sans second prix'); blank.value = ''; select.append(blank); }
     for (const [key, label] of Object.entries(labels)) {
       if (state.type === 'eveque' && key === 'esclaves') continue;
+      if (name === 'resource' && key === 'domiciliations' && state.type !== 'mercenaire') continue;
       const option = el('option', label); option.value = key; select.append(option);
     }
     return select;
@@ -182,7 +183,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const title = el('h3', 'Acheter le lot'); title.id = 'auctionDialogTitle';
     form.append(title, el('p', lotText(offer), 'auction-dialog-lot'));
     const prices = el('select'); prices.name = 'price';
-    offer.prices.forEach((price, index) => { const option = el('option', lotText(price)); option.value = index; option.disabled = state.type === 'eveque' && price.resource === 'esclaves'; prices.append(option); });
+    offer.prices.forEach((price, index) => { const option = el('option', lotText(price)); option.value = index; option.disabled = (state.type === 'eveque' && price.resource === 'esclaves') || (price.resource === 'domiciliations' && state.type !== 'mercenaire'); prices.append(option); });
     const legal = Array.from(prices.options).find(option => !option.disabled); if (legal) prices.value = legal.value;
     field(form, 'Prix à payer', prices); const transport = field(form, 'Transport', transportSelect());
     form.append(el('p', 'Paiement et réception immédiats. Un usage de transport sera consommé. L’achat est refusé si un inventaire manque de place.', 'auction-note'));

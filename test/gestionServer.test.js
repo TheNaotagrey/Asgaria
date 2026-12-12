@@ -128,6 +128,9 @@ test('le serveur valide construction, taxe, période, relevé et confidentialit�
     assert.equal(auctionScript.status, 200);
     assert.match(auctionScript.headers['content-type'], /javascript/);
     const browserContext = {};
+    const catalogScript = await request(port, 'GET', '/src/effectCatalog.js');
+    assert.equal(catalogScript.status, 200);
+    require('node:vm').runInNewContext(catalogScript.data, browserContext);
     require('node:vm').runInNewContext(auctionScript.data, browserContext);
     assert.equal(browserContext.AuctionRules.resources.or_, 'Or');
     assert.equal(browserContext.AuctionRules.netAmount(210, 5), 199);
@@ -148,6 +151,25 @@ test('le serveur valide construction, taxe, période, relevé et confidentialit�
     assert.notEqual(nonAdminList.status, 200);
     const adminLogin = await request(port, 'POST', '/api/login', { email: 'admin@test.invalid', password: 'mot-de-passe' });
     assert.equal(adminLogin.status, 200);
+    const baronyDefinitions = await request(port, 'GET', '/api/barony_properties', undefined, adminLogin.cookie);
+    const baronyDefinition = baronyDefinitions.data.find(row => row.barony_id === 1);
+    const baronyPath = `/api/barony_properties/${baronyDefinition.id}`;
+    const domEffects = [{type:'domiciliation_bonus',amount:2}];
+    assert.equal((await request(port,'PUT',baronyPath,{...baronyDefinition,effects:domEffects},cookie)).status,403);
+    const beforeBonus = await request(port,'GET','/api/my_seigneurie',undefined,cookie);
+    assert.equal((await request(port,'PUT',baronyPath,{...baronyDefinition,effects:domEffects},adminLogin.cookie)).status,200);
+    const afterBonus = await request(port,'GET','/api/my_seigneurie',undefined,cookie);
+    assert.equal(afterBonus.data.domiciliation.perCard,beforeBonus.data.domiciliation.perCard+2);
+    for (const invalid of [[{type:'domiciliation_bonus',amount:-1}], [{type:'domiciliation_bonus',amount:1.5}],
+      [{type:'effet_inconnu',amount:2}], [{type:'production',resource:'inconnue',amount:2}],
+      [{type:'instant_production',resource:'vivres',amount:2}]]) {
+      const rejected = await request(port,'PUT',baronyPath,{effects:invalid},adminLogin.cookie);
+      assert.equal(rejected.status,400,JSON.stringify(rejected.data));
+      const unchanged = await request(port,'GET',baronyPath,undefined,adminLogin.cookie);
+      assert.deepEqual(JSON.parse(unchanged.data.effects),domEffects);
+    }
+    assert.equal((await request(port,'POST','/api/spells',{label:'Passif interdit',effects:domEffects},adminLogin.cookie)).status,400);
+    assert.equal((await request(port,'PUT',baronyPath,{...baronyDefinition,effects:baronyDefinition.effects || '[]'},adminLogin.cookie)).status,200);
     for (const page of ['/admin.html', '/gestion.html']) {
       const html = await request(port, 'GET', page, undefined, adminLogin.cookie);
       assert.equal(html.status, 200, page);
@@ -358,33 +380,18 @@ test('le serveur valide construction, taxe, période, relevé et confidentialit�
     const otherLogin = await request(port, 'POST', '/api/login', { email: 'autre@test.invalid', password: 'mot-de-passe' });
     assert.equal(otherLogin.status, 200);
     const otherCookie = otherLogin.cookie;
+    // Les livraisons sont automatiques : l'ancienne route de décision a été retirée.
     for (const decisionCookie of [otherCookie, adminLogin.cookie]) {
-      for (const action of ['accept', 'refuse']) {
-        const futureDecision = await request(port, 'POST', '/api/trade_transactions/83/decision',
-          { action, seigneurie_id: 2 }, decisionCookie);
-        assert.equal(futureDecision.status, 400, JSON.stringify(futureDecision.data));
-        assert.match(futureDecision.data.error, /acceptée ou refusée avant/);
+      for (const action of ['accept','refuse']) {
+        const result = await request(port, 'POST', '/api/trade_transactions/83/decision', { action, seigneurie_id: 2 }, decisionCookie);
+        assert.equal(result.status,404);
       }
     }
     const unchangedTradeDb = new sqlite3.Database(path.join(dir, 'asgaria.db'));
     try {
-      const futureTrade = await get(unchangedTradeDb, 'SELECT state,decision_time FROM trade_transactions WHERE id=83');
-      assert.equal(futureTrade.state, 'En Attente');
-      assert.equal(futureTrade.decision_time, null);
+      const pending = await get(unchangedTradeDb, 'SELECT state,decision_time FROM trade_transactions WHERE id=83');
+      assert.equal(pending.state,'En Attente'); assert.equal(pending.decision_time,null);
     } finally { await new Promise(resolve => unchangedTradeDb.close(resolve)); }
-    for (const [id, action] of [[84, 'accept'], [85, 'accept'], [86, 'refuse']]) {
-      const allowedDecision = await request(port, 'POST', `/api/trade_transactions/${id}/decision`, { action }, otherCookie);
-      assert.equal(allowedDecision.status, 200, JSON.stringify(allowedDecision.data));
-    }
-    const refusal = await request(port, 'POST', '/api/trade_transactions/82/decision', { action: 'refuse' }, otherCookie);
-    assert.equal(refusal.status, 200, JSON.stringify(refusal.data));
-    const secondDecision = await request(port, 'POST', '/api/trade_transactions/82/decision', { action: 'accept' }, otherCookie);
-    assert.equal(secondDecision.status, 409);
-    const tradeThread = await request(port, 'GET', '/api/messaging/conversations/2/messages?limit=100', undefined, cookie);
-    assert.equal(tradeThread.status, 200);
-    assert.equal(tradeThread.data.messages.filter(item => item.event?.trade_id === 82 && item.event.kind === 'refused').length, 1);
-    assert.equal(tradeThread.data.messages.find(item => item.event?.trade_id === 84).event.kind, 'accepted');
-    assert.equal(tradeThread.data.messages.some(item => item.event?.trade_id === 83), false);
     assert.equal((await request(port, 'GET', '/api/trade_transactions/history')).status, 401);
     const history = await request(port, 'GET', '/api/trade_transactions/history?limit=100', undefined, cookie);
     assert.equal(history.status, 200, JSON.stringify(history.data));
@@ -394,7 +401,7 @@ test('le serveur valide construction, taxe, période, relevé et confidentialit�
     assert.equal(history.data.transactions.some(tx => tx.id === 90), false);
     assert.equal(history.data.transactions[history.data.transactions.length - 1].id, 80);
     assert.equal(history.data.transactions[history.data.transactions.length - 1].returned, 1);
-    assert.equal(history.data.transactions.find(tx => tx.id === 82).state, 'Refusée');
+    assert.equal(history.data.transactions.find(tx => tx.id === 82).state, 'En Attente');
     const incomingHistory = await request(port, 'GET', '/api/trade_transactions/history?limit=100', undefined, otherCookie);
     assert.equal(incomingHistory.data.transactions.filter(tx => tx.direction === 'incoming').length, 7);
     assert.equal(incomingHistory.data.transactions.find(tx => tx.id === 90).direction, 'outgoing');
@@ -408,6 +415,32 @@ test('le serveur valide construction, taxe, période, relevé et confidentialit�
     assert.equal(firstHistoryPage.data.has_more, true);
     const restHistory = await request(port, 'GET', `/api/trade_transactions/history?before=${firstHistoryPage.data.transactions[1].id}&limit=100`, undefined, cookie);
     assert.deepEqual([...firstHistoryPage.data.transactions, ...restHistory.data.transactions], history.data.transactions);
+    for (const script of ['/src/cultureRanking.js','/src/domiciliationRules.js']) {
+      assert.equal((await request(port,'GET',script)).status,200);
+    }
+    assert.equal((await request(port,'PUT','/api/seigneurie/domiciliations',{amount:1,expected:0},cookie)).status,403);
+    assert.equal((await request(port,'GET','/api/admin/effects/culture_ranks')).status,401);
+    assert.equal((await request(port,'GET','/api/admin/effects/culture_ranks',undefined,cookie)).status,403);
+    const cultureEffects = await request(port,'GET','/api/admin/effects/culture_ranks',undefined,adminLogin.cookie);
+    assert.equal(cultureEffects.status,200);assert.equal(cultureEffects.data.length,3);
+    const rank=cultureEffects.data[0];
+    assert.deepEqual(Object.keys(rank.effects).sort(),['eveque','mercenaire','pirate','seigneur']);
+    const effects={...rank.effects,seigneur:'[{"type":"domiciliation_bonus","amount":2},{"type":"production","resource":"prestige","amount":3}]'};
+    const changed=await request(port,'PUT','/api/admin/effects/culture_ranks',{rank:rank.rank,effects,expected:rank.effects},adminLogin.cookie);
+    assert.equal(changed.status,200,JSON.stringify(changed.data));
+    assert.equal((await request(port,'PUT','/api/admin/effects/culture_ranks',{rank:rank.rank,effects:rank.effects,expected:rank.effects},adminLogin.cookie)).status,409);
+    assert.equal((await request(port,'GET','/api/admin/effects/global',undefined,adminLogin.cookie)).status,404);
+    const invalid={...effects,eveque:[{type:'instant_production',resource:'or_',amount:1}]};
+    assert.equal((await request(port,'PUT','/api/admin/effects/culture_ranks',{rank:rank.rank,effects:invalid,expected:changed.data.effects},adminLogin.cookie)).status,400);
+    const domEdit = await request(port,'PUT','/api/seigneurie/domiciliations',{seigneurie_id:1,amount:2,expected:0},adminLogin.cookie);
+    assert.equal(domEdit.status,200,JSON.stringify(domEdit.data));
+    const domRead = await request(port,'GET','/api/my_seigneurie',undefined,cookie);
+    assert.equal(domRead.status,200,JSON.stringify(domRead.data));
+    assert.equal(domRead.data.domiciliation.cards,2);
+    assert.equal(domRead.data.domiciliation.automatic,true);
+    assert.ok(!JSON.parse(domRead.data.baronyProps.effects).some(e=>e.sourceLabel?.startsWith('Classement culturel')));
+    assert.equal((await request(port,'PUT','/api/admin/effects/culture_ranks',{rank:rank.rank,effects:rank.effects,expected:changed.data.effects},adminLogin.cookie)).status,200);
+    assert.equal((await request(port,'PUT','/api/seigneurie/domiciliations',{seigneurie_id:1,amount:0,expected:2},adminLogin.cookie)).status,200);
     const forbidden = await request(port, 'GET', `/api/seigneurie/update_reports/${reportId}`, undefined, otherCookie);
     assert.equal(forbidden.status, 404);
     const noMoney = await request(port, 'POST', '/api/building', { id: 1, quantity: 1 }, otherCookie);
@@ -483,9 +516,9 @@ test('le serveur valide construction, taxe, période, relevé et confidentialit�
     const definitionRoles = [
       { player_type: 'eveque', label: 'Champ ratio', workers_per_building: '3,333333', costs: '{}', effects: '[]' },
       { player_type: 'mercenaire', label: 'Trésorier partagé', max: '3', costs: '{}',
-        rank_costs: '[{"or_":12},{"or_":15},{"or_":25}]', effects: '[]' },
+        rank_costs: '[{"or_":12},{"or_":15},{"or_":25}]', effects: JSON.stringify(domEffects) },
       { player_type: 'pirate', label: 'Pêcheur', costs: '{}', location: 'repaire_ou_navire',
-        produces: 'vivres', production: 20, effects: '[]' }
+        produces: 'vivres', production: 20, effects: JSON.stringify(domEffects) }
     ];
     for (const definition of definitionRoles) {
       const created = await request(port, 'POST', '/api/building_properties', definition, adminLogin.cookie);
@@ -493,6 +526,7 @@ test('le serveur valide construction, taxe, période, relevé et confidentialit�
       const rowPath = `/api/building_properties/${created.data.id}`;
       const row = await request(port, 'GET', rowPath, undefined, adminLogin.cookie);
       assert.equal(row.data.player_type, definition.player_type);
+      assert.deepEqual(JSON.parse(row.data.effects),JSON.parse(definition.effects));
       assert.ok(!('category' in row.data) && !('legacy_id' in row.data));
       assert.equal((await request(port, 'PUT', rowPath, { label: definition.label + ' renommé' }, adminLogin.cookie)).status, 200);
       assert.equal((await request(port, 'DELETE', rowPath, undefined, adminLogin.cookie)).data.changes, 1);

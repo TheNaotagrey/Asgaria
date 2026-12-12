@@ -23,7 +23,7 @@
     const infra = object(infrastructures === undefined ? player.infrastructures : infrastructures);
     const effects = (definitions, count, label) => {
       const list = object(definitions || '[]');
-      if (Array.isArray(list)) list.filter(e => e.type === 'idh').forEach(e => add(label, (Number(e.amount) || 0) * count, count));
+      if (Array.isArray(list)) list.filter(e => e.type === 'idh').forEach(e => add(e.sourceLabel || label, (Number(e.amount) || 0) * count, count));
     };
     infrastructureProperties.forEach(property => {
       const entry = infra[property.id];

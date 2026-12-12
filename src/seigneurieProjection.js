@@ -54,6 +54,7 @@ function calculateProjection({ player, inventory, buildings, infrastructures,
 
   function applyEffects(definitions, count, label, entryObj) {
     parseObject(definitions, []).forEach((def, index) => {
+      const effectLabel = def.sourceLabel || label;
       let effect;
       if (def.type === 'storage') effect = new StorageEffect(def.resource, amount(def.amount));
       else if (def.type === 'production') effect = new ResourceProductionEffect(def.resource, amount(def.amount));
@@ -65,10 +66,10 @@ function calculateProjection({ player, inventory, buildings, infrastructures,
         employed += assigned;
         if (assigned) employmentDetails.push({ label, amount: assigned, source: assigned });
         effect = new VariableWorkersEffect(def.resource, amount(def.amount));
-        effect.apply(ctx, assigned, label);
+        effect.apply(ctx, assigned, effectLabel);
         return;
       }
-      if (effect) effect.apply(ctx, count, label);
+      if (effect) effect.apply(ctx, count, effectLabel);
     });
   }
 

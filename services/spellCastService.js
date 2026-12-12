@@ -1,3 +1,4 @@
+const { effectiveProperties } = require('./playerEffectService');
 const { inventaireFields } = require('../transactions');
 const { withImmediateTransaction, getSql, allSql, runSql } = require('../src/sqliteTransaction');
 const { findSpellTargets } = require('../src/spellTargeting');
@@ -65,8 +66,8 @@ async function getCurrentSpellContext(database, source) {
       for (const definition of parseJson(property.effects, [], 'Effets de bâtiment')) applyModifier(context, definition, active);
     }
   }
-  if (source.baronnie_id) {
-    const property = await getSql(database, 'SELECT effects FROM barony_properties WHERE barony_id=?', [source.baronnie_id]);
+  {
+    const property = await effectiveProperties(database,source);
     for (const definition of parseJson(property && property.effects, [], 'Effets de baronnie')) applyModifier(context, definition, 1);
   }
   return context;

@@ -1,3 +1,4 @@
+const { effectiveProperties } = require('./playerEffectService');
 const { calculateProjection } = require('../src/seigneurieProjection');
 const { employmentAllowed } = require('../src/employmentPolicy');
 const { allSql, getSql, runSql, withImmediateTransaction } = require('../src/sqliteTransaction');
@@ -39,9 +40,7 @@ async function changeBuildingState({ dbPath, actor, playerId, buildingId, quanti
       allSql(database, 'SELECT * FROM building_properties'),
       allSql(database, 'SELECT * FROM infrastructure_properties'),
       getSql(database, 'SELECT * FROM inventaire WHERE id=?', [player.inventaire_id]),
-      player.baronnie_id
-        ? getSql(database, 'SELECT * FROM barony_properties WHERE barony_id=?', [player.baronnie_id])
-        : Promise.resolve(null)
+      effectiveProperties(database,player)
     ]);
     if (!property) throw actionError('Bâtiment introuvable.');
     if (!inventory) throw actionError('Inventaire introuvable.');

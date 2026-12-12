@@ -19,7 +19,7 @@ const militaryResources = [
 ];
 
 const extraResources = [
-  ['esclaves', 'Esclaves'], ['prestige', 'Prestige'], ['renommee', 'Renommée'],
+  ['domiciliations', 'Domiciliations'], ['esclaves', 'Esclaves'], ['prestige', 'Prestige'], ['renommee', 'Renommée'],
 ];
 
 const inventaireFields = [...basicResources, ...luxuryResources, ...militaryResources, ...extraResources].map(([k]) => k);
@@ -1457,198 +1457,6 @@ function openCostPopup(initialVal, onSave) {
   });
 }
 
-function openInstantProductionPopup(initial, onSave) {
-  const overlay = document.createElement('div');
-  overlay.className = 'popup-overlay';
-  const popup = document.createElement('div');
-  popup.className = 'popup';
-
-  const resDiv = document.createElement('div');
-  const resLabel = document.createElement('label');
-  resLabel.textContent = 'Ressource';
-  const resSel = document.createElement('select');
-  const blank = document.createElement('option');
-  blank.value = '';
-  resSel.appendChild(blank);
-  resourceSelect.forEach(o => {
-    const op = document.createElement('option');
-    op.value = o.id;
-    op.textContent = o.name;
-    if (initial.resource === o.id) op.selected = true;
-    resSel.appendChild(op);
-  });
-  resDiv.appendChild(resLabel);
-  resDiv.appendChild(resSel);
-
-  const amtDiv = document.createElement('div');
-  const amtLabel = document.createElement('label');
-  amtLabel.textContent = 'Quantité';
-  const amtInput = document.createElement('input');
-  amtInput.type = 'number';
-  amtInput.min = '0';
-  amtInput.value = initial.amount ?? '';
-  amtDiv.appendChild(amtLabel);
-  amtDiv.appendChild(amtInput);
-
-  const usesDiv = document.createElement('div');
-  const usesLabel = document.createElement('label');
-  usesLabel.textContent = 'Utilisations/mois';
-  const usesInput = document.createElement('input');
-  usesInput.type = 'number';
-  usesInput.min = '0';
-  usesInput.value = initial.uses_per_month ?? '';
-  usesDiv.appendChild(usesLabel);
-  usesDiv.appendChild(usesInput);
-
-  const perDiv = document.createElement('div');
-  const perLabel = document.createElement('label');
-  perLabel.textContent = 'Par bâtiment';
-  const perInput = document.createElement('input');
-  perInput.type = 'checkbox';
-  perInput.checked = initial.per_building !== false;
-  perDiv.appendChild(perLabel);
-  perDiv.appendChild(perInput);
-
-  const costDiv = document.createElement('div');
-  const costLabel = document.createElement('label');
-  costLabel.textContent = 'Coûts';
-  const costEditor = createCostEditor(initial.costs ? JSON.stringify(initial.costs) : '{}');
-  costDiv.appendChild(costLabel);
-  costDiv.appendChild(costEditor);
-
-  popup.appendChild(resDiv);
-  popup.appendChild(amtDiv);
-  popup.appendChild(usesDiv);
-  const lifetimeLabel = document.createElement('label');
-  lifetimeLabel.textContent = 'Maximum à vie ';
-  const lifetimeInput = document.createElement('input');
-  lifetimeInput.type = 'number';
-  lifetimeInput.min = '1';
-  lifetimeInput.value = initial.lifetime_max ?? '';
-  lifetimeInput.title = 'Quantité totale produite. Laissez vide pour une production illimitée.';
-  lifetimeLabel.appendChild(lifetimeInput);
-  popup.appendChild(lifetimeLabel);
-  popup.appendChild(perDiv);
-  const groupLabel = document.createElement('label');
-  groupLabel.textContent = 'Groupe de recettes exclusives ';
-  const groupInput = document.createElement('input');
-  groupInput.type = 'text';
-  groupInput.maxLength = 40;
-  groupInput.value = initial.exclusive_group ?? '';
-  groupInput.title = 'Donnez le même nom aux recettes dont une seule peut être utilisée par période.';
-  groupLabel.appendChild(groupInput);
-  popup.appendChild(groupLabel);
-  popup.appendChild(costDiv);
-
-  const btnRow = document.createElement('div');
-  const saveBtn = document.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.textContent = 'Valider';
-  const cancelBtn = document.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.textContent = 'Annuler';
-  btnRow.appendChild(saveBtn);
-  btnRow.appendChild(cancelBtn);
-  popup.appendChild(btnRow);
-
-  overlay.appendChild(popup);
-  document.body.appendChild(overlay);
-
-  cancelBtn.addEventListener('click', () => overlay.remove());
-  saveBtn.addEventListener('click', () => {
-    if (!lifetimeInput.reportValidity()) return;
-    let costs = {};
-    try {
-      costs = JSON.parse(costEditor.getValue() || '{}');
-    } catch (e) {
-      costs = {};
-    }
-    onSave({
-      resource: resSel.value,
-      amount: parseInt(amtInput.value, 10) || 0,
-      uses_per_month: parseInt(usesInput.value, 10) || 0,
-      per_building: perInput.checked,
-      ...(lifetimeInput.value ? { lifetime_max: Number(lifetimeInput.value) } : {}),
-      ...(groupInput.value.trim() || initial.exclusive_group != null
-        ? { exclusive_group: groupInput.value.trim() } : {}),
-      costs,
-    });
-    overlay.remove();
-  });
-}
-
-function openVariableWorkersPopup(initial, onSave) {
-  const overlay = document.createElement('div');
-  overlay.className = 'popup-overlay';
-  const popup = document.createElement('div');
-  popup.className = 'popup';
-
-  const resDiv = document.createElement('div');
-  const resLabel = document.createElement('label');
-  resLabel.textContent = 'Ressource';
-  const resSel = document.createElement('select');
-  const blank = document.createElement('option');
-  blank.value = '';
-  resSel.appendChild(blank);
-  resourceSelect.forEach(o => {
-    const op = document.createElement('option');
-    op.value = o.id;
-    op.textContent = o.name;
-    if (initial.resource === o.id) op.selected = true;
-    resSel.appendChild(op);
-  });
-  resDiv.appendChild(resLabel);
-  resDiv.appendChild(resSel);
-
-  const amtDiv = document.createElement('div');
-  const amtLabel = document.createElement('label');
-  amtLabel.textContent = 'Production / travailleur';
-  const amtInput = document.createElement('input');
-  amtInput.type = 'number';
-  amtInput.min = '0';
-  amtInput.value = initial.amount ?? '';
-  amtDiv.appendChild(amtLabel);
-  amtDiv.appendChild(amtInput);
-
-  const maxDiv = document.createElement('div');
-  const maxLabel = document.createElement('label');
-  maxLabel.textContent = 'Max travailleurs';
-  const maxInput = document.createElement('input');
-  maxInput.type = 'number';
-  maxInput.min = '0';
-  maxInput.value = initial.max_workers ?? '';
-  maxDiv.appendChild(maxLabel);
-  maxDiv.appendChild(maxInput);
-
-  popup.appendChild(resDiv);
-  popup.appendChild(amtDiv);
-  popup.appendChild(maxDiv);
-
-  const btnRow = document.createElement('div');
-  const saveBtn = document.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.textContent = 'Valider';
-  const cancelBtn = document.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.textContent = 'Annuler';
-  btnRow.appendChild(saveBtn);
-  btnRow.appendChild(cancelBtn);
-  popup.appendChild(btnRow);
-
-  overlay.appendChild(popup);
-  document.body.appendChild(overlay);
-
-  cancelBtn.addEventListener('click', () => overlay.remove());
-  saveBtn.addEventListener('click', () => {
-    onSave({
-      resource: resSel.value,
-      amount: parseInt(amtInput.value, 10) || 0,
-      max_workers: parseInt(maxInput.value, 10) || 0,
-    });
-    overlay.remove();
-  });
-}
-
 function openRestrictionsPopup(initialVal, onSave, allowTradeLinks) {
   const overlay = document.createElement('div');
   overlay.className = 'popup-overlay';
@@ -1909,330 +1717,9 @@ function makeRestrictionsInput(val, allowTradeLinks){
   return container;
 }
 
-function makeEffectsInput(val, effectContext){
-  const container = document.createElement('div');
-  const list = document.createElement('div');
-  container.appendChild(list);
-  const addBtn = document.createElement('button');
-  addBtn.type = 'button';
-  addBtn.textContent = '+';
-  container.appendChild(addBtn);
-  function addRow(type = '', data = {}){
-    const row = document.createElement('div');
-    row.className = 'effect-row';
-    const typeSel = document.createElement('select');
-    typeSel.dataset.role = 'type';
-    const blank = document.createElement('option');
-    blank.value = '';
-    typeSel.appendChild(blank);
-    const typeOptions = [
-      {id:'storage', name:'Stockage', availableIn:['building', 'specialist', 'infrastructure']},
-      {id:'production', name:'Production ressource'},
-      {id:'building_production', name:'Prod. bâtiment'},
-      {id:'infra_production', name:'Mult. infrastructure'},
-      {id:'idh', name:'IDH'},
-      {id:'instant_production', name:'Prod. instantanée'},
-      {id:'variable_workers', name:'Travailleurs variables'},
-      {id:'unlock_page', name:'Débloque page', availableIn:['building', 'specialist', 'infrastructure']},
-      {id:'spell_success', name:'Réussite de sort'},
-      {id:'spell_basic_discount', name:'Réduc. sort basique'},
-      {id:'spell_advanced_discount', name:'Réduc. sort avancé'},
-      {id:'spell_range', name:'Portée des sorts'},
-      {id:'spell_max_per_month', name:'Sorts max/mois'},
-      {id:'advanced_spell_max', name:'Places de sorts avancés'},
-      {id:'land_transaction_max_per_month', name:'Transactions terrestres max/mois'},
-      {id:'naval_transaction_max_per_month', name:'Transactions navales max/mois'},
-      ...Object.entries(AuctionRules.effectLabels).map(([id, name]) => ({
-        id, name, availableIn: ['building', 'specialist', 'infrastructure']
-      })),
-      {id:'tag', name:'Tag', availableIn:['building', 'infrastructure']},
-      {id:'variable_production', name:'Production ressource variable', availableIn:['spell']},
-      {id:'random_luxury', name:'Ressource de luxe aléatoire', availableIn:['spell']}
-    ];
-    typeOptions.forEach(o=>{
-      const availableIn = o.availableIn || ['building', 'infrastructure'];
-      const available = !effectContext || availableIn.includes(effectContext);
-      const isSpellEffect = availableIn.includes('spell');
-      if(type !== o.id && ((effectContext === 'spell' && !isSpellEffect) ||
-        (effectContext && effectContext !== 'spell' && isSpellEffect))) return;
-      const op = document.createElement('option');
-      op.value = o.id;
-      op.textContent = o.name;
-      op.disabled = !available;
-      if(o.id === type) op.selected = true;
-      typeSel.appendChild(op);
-    });
-    const targetSel = document.createElement('select');
-    targetSel.dataset.role = 'target';
-    const pageSel = document.createElement('select');
-    pageSel.dataset.role = 'page';
-    const blankPage = document.createElement('option');
-    blankPage.value = '';
-    pageSel.appendChild(blankPage);
-    pageSelect.forEach(o=>{
-      const op = document.createElement('option');
-      op.value = o.id;
-      op.textContent = o.name;
-      pageSel.appendChild(op);
-    });
-    const qty = document.createElement('input');
-    qty.type = 'number';
-    qty.min = '0';
-    qty.step = 'any';
-    qty.dataset.role = 'qty';
-    const maxInput = document.createElement('input');
-    maxInput.type = 'number';
-    maxInput.min = '0';
-    maxInput.dataset.role = 'max';
-    const dataInput = document.createElement('input');
-    dataInput.type = 'hidden';
-    dataInput.dataset.role = 'data';
-    const summarySpan = document.createElement('span');
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.textContent = 'Définir';
-
-    function updateSummary(){
-      summarySpan.textContent = '';
-      try{
-        const d = JSON.parse(dataInput.value || '{}');
-        if(typeSel.value === 'instant_production'){
-          if(d.resource && d.amount){
-            const resObj = resourceSelect.find(r=>r.id === d.resource);
-            const costCount = d.costs ? Object.keys(d.costs).length : 0;
-            const usesTxt = d.uses_per_month ? `, ${d.uses_per_month}/mois${d.per_building === false ? ' total' : '/bât'}` : '';
-            summarySpan.textContent = `${d.amount} ${resObj ? resObj.name : d.resource}` +
-              usesTxt + (d.lifetime_max == null ? '' : `, maximum à vie : ${d.lifetime_max}`) +
-              (d.exclusive_group ? ', groupe : ' + d.exclusive_group : '') +
-              (costCount ? `, coûts: ${costCount}` : '');
-          }
-        }else if(typeSel.value === 'variable_workers'){
-          if(d.resource && d.amount && d.max_workers != null){
-            const resObj = resourceSelect.find(r=>r.id === d.resource);
-            summarySpan.textContent = `${d.amount} ${resObj ? resObj.name : d.resource} /travailleur, max ${d.max_workers}`;
-          }
-        }
-      }catch(e){
-        summarySpan.textContent = '';
-      }
-    }
-
-    editBtn.addEventListener('click', ()=>{
-      let init = {};
-      try{ init = JSON.parse(dataInput.value || '{}'); }catch(e){ init = {}; }
-      if(typeSel.value === 'instant_production'){
-        openInstantProductionPopup(init, d=>{ dataInput.value = JSON.stringify(d); updateSummary(); });
-      }else if(typeSel.value === 'variable_workers'){
-        openVariableWorkersPopup(init, d=>{ dataInput.value = JSON.stringify(d); updateSummary(); });
-      }
-    });
-
-    function populateFields(){
-      targetSel.innerHTML = '';
-      const blankRes = document.createElement('option');
-      blankRes.value = '';
-      targetSel.appendChild(blankRes);
-      targetSel.style.display = 'none';
-      pageSel.style.display = 'none';
-      qty.style.display = 'none';
-      maxInput.style.display = 'none';
-      summarySpan.style.display = 'none';
-      editBtn.style.display = 'none';
-      if(typeSel.value === 'building_production'){
-        buildingPropsSelect.forEach(o=>{
-          const op = document.createElement('option');
-          op.value = o.id;
-          op.textContent = o.name;
-          if(String(o.id) === String(data.building)) op.selected = true;
-          targetSel.appendChild(op);
-        });
-        targetSel.style.display = '';
-        qty.style.display = '';
-      }else if(typeSel.value === 'infra_production'){
-        infraPropsSelect.forEach(o=>{
-          const op = document.createElement('option');
-          op.value = o.id;
-          op.textContent = o.name;
-          if(String(o.id) === String(data.infrastructure)) op.selected = true;
-          targetSel.appendChild(op);
-        });
-        targetSel.style.display = '';
-        qty.style.display = '';
-      }else if(typeSel.value === 'instant_production'){
-        summarySpan.style.display = '';
-        editBtn.style.display = '';
-        if(data.resource){ dataInput.value = JSON.stringify(data); updateSummary(); }
-        else { dataInput.value = ''; updateSummary(); }
-      }else if(typeSel.value === 'variable_workers'){
-        summarySpan.style.display = '';
-        editBtn.style.display = '';
-        if(data.resource){ dataInput.value = JSON.stringify(data); updateSummary(); }
-        else { dataInput.value = ''; updateSummary(); }
-      }else if(typeSel.value === 'tag'){
-        tagsSelect.forEach(o=>{
-          const op = document.createElement('option');
-          op.value = o.id;
-          op.textContent = o.name;
-          if(String(o.id) === String(data.tag)) op.selected = true;
-          targetSel.appendChild(op);
-        });
-        targetSel.style.display = '';
-        qty.style.display = '';
-        qty.placeholder = 'Nombre';
-        qty.value = data.amount ?? '';
-        return;
-      }else if(typeSel.value === 'variable_production'){
-        resourceSelect.forEach(o=>{
-          const op = document.createElement('option');
-          op.value = o.id;
-          op.textContent = o.name;
-          if(String(o.id) === String(data.resource)) op.selected = true;
-          targetSel.appendChild(op);
-        });
-        targetSel.style.display = '';
-        qty.style.display = '';
-        maxInput.style.display = '';
-        qty.placeholder = 'Ratio';
-        maxInput.placeholder = 'Max';
-        qty.value = data.ratio ?? '';
-        maxInput.value = data.max ?? '';
-        return;
-      }else if(typeSel.value === 'random_luxury'){
-        qty.style.display = '';
-        qty.placeholder = 'Quantité';
-        qty.value = data.amount ?? '';
-        return;
-      }else if(Object.prototype.hasOwnProperty.call(AuctionRules.effectLabels, typeSel.value)){
-        qty.style.display = '';
-        qty.step = ['auction_max_offers_bonus', 'auction_duration_bonus'].includes(typeSel.value) ? '1' : 'any';
-        qty.placeholder = typeSel.value.endsWith('_discount') ? 'Points de pourcentage' : 'Quantité';
-        qty.value = data.amount ?? '';
-        return;
-      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month','advanced_spell_max','land_transaction_max_per_month','naval_transaction_max_per_month'].includes(typeSel.value)){
-        qty.style.display = '';
-      }else if(typeSel.value === 'unlock_page'){
-        pageSel.style.display = '';
-        pageSel.value = data.page || '';
-      }else{
-        resourceSelect.forEach(o=>{
-          const op = document.createElement('option');
-          op.value = o.id;
-          op.textContent = o.name;
-          if(String(o.id) === String(data.resource)) op.selected = true;
-          targetSel.appendChild(op);
-        });
-        targetSel.style.display = '';
-        qty.style.display = '';
-      }
-      qty.placeholder = '';
-      maxInput.placeholder = '';
-      qty.value = data.amount ?? '';
-    }
-    populateFields();
-    typeSel.addEventListener('change', ()=>{
-      data = {};
-      populateFields();
-      if(typeSel.value === 'instant_production' || typeSel.value === 'variable_workers') editBtn.click();
-    });
-    const removeBtn = document.createElement('button');
-    removeBtn.type = 'button';
-    removeBtn.textContent = '-';
-    removeBtn.addEventListener('click', ()=> row.remove());
-    row.appendChild(typeSel);
-    row.appendChild(targetSel);
-    row.appendChild(pageSel);
-    row.appendChild(qty);
-    row.appendChild(maxInput);
-    row.appendChild(summarySpan);
-    row.appendChild(editBtn);
-    row.appendChild(dataInput);
-    row.appendChild(removeBtn);
-    list.appendChild(row);
-  }
-  addBtn.addEventListener('click', ()=> addRow());
-  try{
-    const arr = JSON.parse(val || '[]');
-    if(Array.isArray(arr) && arr.length){
-      arr.forEach(e=> addRow(e.type, e));
-    }else{
-      addRow();
-    }
-  }catch(e){
-    addRow();
-  }
-  container.getValue = ()=>{
-    const res = [];
-    list.querySelectorAll('.effect-row').forEach(rw=>{
-      const type = rw.querySelector('select[data-role="type"]').value;
-      if(type === 'instant_production'){
-        let data = {};
-        try{ data = JSON.parse(rw.querySelector('input[data-role="data"]').value || '{}'); }catch(e){ data = {}; }
-        if(data.resource && data.amount){
-          res.push({
-            type,
-            resource: data.resource,
-            amount: data.amount,
-            uses_per_month: data.uses_per_month || 0,
-            per_building: data.per_building !== false,
-            ...(data.exclusive_group != null ? { exclusive_group: data.exclusive_group } : {}),
-            ...(data.lifetime_max != null ? { lifetime_max: data.lifetime_max } : {}),
-            costs: data.costs || {}
-          });
-        }
-      }else if(type === 'variable_workers'){
-        let data = {};
-        try{ data = JSON.parse(rw.querySelector('input[data-role="data"]').value || '{}'); }catch(e){ data = {}; }
-        if(data.resource && data.amount && data.max_workers != null){
-          res.push({type, resource: data.resource, amount: data.amount, max_workers: data.max_workers});
-        }
-      }else if(type === 'variable_production'){
-        const resource = rw.querySelector('select[data-role="target"]').value;
-        const ratio = parseFloat(rw.querySelector('input[data-role="qty"]').value);
-        const max = parseInt(rw.querySelector('input[data-role="max"]').value,10);
-        if(resource && !isNaN(ratio) && !isNaN(max)){
-          res.push({type, resource, ratio, max});
-        }
-      }else if(type === 'random_luxury'){
-        const amt = parseInt(rw.querySelector('input[data-role="qty"]').value,10);
-        if(!isNaN(amt)){
-          res.push({type, amount: amt});
-        }
-      }else if(type === 'tag'){
-        const tag = rw.querySelector('select[data-role="target"]').value;
-        const amt = parseInt(rw.querySelector('input[data-role="qty"]').value,10) || 1;
-        if(tag){
-          res.push({ type, tag: parseInt(tag,10), amount: amt });
-        }
-      }else if(Object.prototype.hasOwnProperty.call(AuctionRules.effectLabels, type)){
-        const amount = Number(rw.querySelector('input[data-role="qty"]').value);
-        res.push({ type, amount });
-      }else if(['idh','spell_success','spell_basic_discount','spell_advanced_discount','spell_range','spell_max_per_month','advanced_spell_max','land_transaction_max_per_month','naval_transaction_max_per_month'].includes(type)){
-        const amt = parseInt(rw.querySelector('input[data-role="qty"]').value,10);
-        if(type && !isNaN(amt)){
-          res.push({ type, amount: amt });
-        }
-      }else if(type === 'unlock_page'){
-        const page = rw.querySelector('select[data-role="page"]').value;
-        if(page){
-          res.push({type, page});
-        }
-      }else{
-        const target = rw.querySelector('select[data-role="target"]').value;
-        const amt = parseInt(rw.querySelector('input[data-role="qty"]').value,10);
-        if(type && target && amt){
-          if(type === 'building_production'){
-            res.push({type, building: target, amount: amt});
-          }else if(type === 'infra_production'){
-            res.push({type, infrastructure: target, amount: amt});
-          }else{
-            res.push({type, resource: target, amount: amt});
-          }
-        }
-      }
-    });
-    return JSON.stringify(res);
-  };
-  return container;
+function makeEffectsInput(val, context = 'barony') {
+  return EffectEditor.create(val, { context, resources: resourceSelect, pages: pageSelect,
+    buildings: buildingPropsSelect, infrastructures: infraPropsSelect, tags: tagsSelect, createCostEditor });
 }
 
 function renderTable(container, rows, opts){
@@ -2668,6 +2155,7 @@ function renderTable(container, rows, opts){
     const btn = document.createElement('button');
     btn.textContent = 'Enregistrer';
     btn.addEventListener('click', async ()=>{
+      if (opts.fields.some(field => fieldInputs[field].validate && !fieldInputs[field].validate())) return;
       const previousRelations = captureRelationValues(item);
       const payload = {};
       opts.fields.forEach(f=>{
@@ -2774,6 +2262,7 @@ function renderTable(container, rows, opts){
       const addBtn = document.createElement('button');
       addBtn.textContent = 'Ajouter';
       addBtn.addEventListener('click', async ()=>{
+        if (opts.fields.some(field => addInputs[field].validate && !addInputs[field].validate())) return;
         const payload = {};
         opts.fields.forEach(f=>{
           const el = addInputs[f];
@@ -2866,6 +2355,7 @@ async function loadReligions(){
 }
 
 async function loadCultures(){
+  await loadCultureRankEffects();
   const cultures = await getData('cultures','/api/cultures');
   const culturesById = cultures.slice().sort((a,b)=>a.id - b.id);
   renderTable(document.getElementById('tableCultures'), culturesById, {
@@ -4344,3 +3834,41 @@ async function initAdminPage() {
 document.addEventListener('DOMContentLoaded', () => {
   initAdminPage();
 });
+
+async function loadCultureRankEffects() {
+  const container=document.getElementById('cultureRankEffects');
+  if(!container) return;
+  const response=await fetch('/api/admin/effects/culture_ranks',{cache:'no-store'});
+  if(!response.ok){container.textContent='Impossible de charger les effets culturels.';return;}
+  const rows=await response.json();
+  const table=document.createElement('table');table.className='admin-table culture-rank-effects-table';
+  const roles=PlayerTypes.types;
+  const head=document.createElement('thead');const heading=document.createElement('tr');
+  for(const text of ['Rang culturel',...roles.map(role=>role.name),'Action']){
+    const th=document.createElement('th');th.scope='col';th.textContent=text;heading.append(th);
+  }
+  head.append(heading);table.append(head);
+  const body=document.createElement('tbody');table.append(body);container.replaceChildren(table);
+  const status=document.createElement('p');status.setAttribute('role','status');container.append(status);
+  for(const row of rows){
+    const tr=document.createElement('tr');tr.dataset.rank=row.rank;
+    const rank=document.createElement('th');rank.scope='row';rank.textContent=row.rank;tr.append(rank);
+    const editors={};
+    for(const role of roles){
+      const cell=document.createElement('td');cell.dataset.playerType=role.id;
+      cell.setAttribute('aria-label',`${role.name}, rang ${row.rank}`);
+      const editor=makeEffectsInput(row.effects[role.id],'source');editors[role.id]=editor;cell.append(editor);tr.append(cell);
+    }
+    const actions=document.createElement('td');const button=document.createElement('button');button.type='button';button.textContent='Enregistrer la ligne';actions.append(button);tr.append(actions);body.append(tr);
+    button.addEventListener('click',async()=>{
+      button.disabled=true;
+      try{
+        if (roles.some(role => !editors[role.id].validate())) return;
+        const effects=Object.fromEntries(roles.map(role=>[role.id,editors[role.id].getValue()]));
+        const result=await fetch('/api/admin/effects/culture_ranks',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({rank:row.rank,effects,expected:row.effects})});
+        const data=await result.json();if(!result.ok) throw new Error(data.error||'Enregistrement impossible.');
+        row.effects=data.effects;status.textContent=`Effets du rang ${row.rank} enregistrés.`;
+      }catch(error){status.textContent=error.message;}finally{button.disabled=false;}
+    });
+  }
+}

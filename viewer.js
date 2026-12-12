@@ -114,16 +114,7 @@
 
   const titleHierarchy = ['viscounty', 'county', 'marquisate', 'duchy', 'archduchy', 'kingdom', 'empire'];
   const rankSequence = ['barony', ...titleHierarchy];
-  const cultureRankConfig = [
-    { key: 'barony', label: 'Baron', plural: 'Barons', points: 0.005 },
-    { key: 'viscounty', label: 'Vicomte', plural: 'Vicomtes', points: 0.0075 },
-    { key: 'county', label: 'Comte', plural: 'Comtes', points: 0.01 },
-    { key: 'marquisate', label: 'Marquis', plural: 'Marquis', points: 0.015 },
-    { key: 'duchy', label: 'Duc', plural: 'Ducs', points: 0.025 },
-    { key: 'archduchy', label: 'Archiduc', plural: 'Archiducs', points: 0.035 },
-    { key: 'kingdom', label: 'Roi', plural: 'Rois', points: 0.045 },
-    { key: 'empire', label: 'Empereur', plural: 'Empereurs', points: 0.055 }
-  ];
+  const cultureRankConfig = CultureRanking.cultureRankConfig;
   const duchyPietyTitleBonusConfig = [
     { key: 'barony', label: 'Baron', plural: 'Barons', points: 0.5 },
     { key: 'viscounty', label: 'Vicomte', plural: 'Vicomtes', points: 0.75 },
@@ -883,10 +874,6 @@
     return rankSequence.indexOf(rankKey);
   }
 
-  function getSeigneurRankKey(seigneurId) {
-    return getSeigneurEntity(seigneurId)?.highestTitleRank || 'barony';
-  }
-
   function formatPoints(value) {
     if (Number.isInteger(value)) return `${value}`;
     return value.toFixed(2).replace(/0$/, '').replace(/\.$/, '');
@@ -1028,45 +1015,10 @@
       return;
     }
     clearCultureFloatingTooltips();
-    const stats = {};
-    const baronies = getVm()?.baronies?.list || Object.values(baronyMeta);
-    baronies.forEach(info => {
-      const cultureInfo = info?.culture || (info ? cultureMapInfo[info.culture_id] : null);
-      const cultureId = cultureInfo?.id || info?.culture_id;
-      if (!info || !cultureId || !cultureInfo) return;
-      const key = String(cultureId);
-      if (!stats[key]) {
-        stats[key] = {
-          cultureId,
-          baronyCount: 0,
-          seigneurIds: new Set(),
-          rankCounts: {}
-        };
-      }
-      stats[key].baronyCount += 1;
-      if (!isVacantBarony(info) && (info.seigneur_id || info.seigneur?.id)) {
-        stats[key].seigneurIds.add(String(info.seigneur_id || info.seigneur.id));
-      }
-    });
-    const rows = Object.values(stats).map(stat => {
-      stat.rankCounts = {};
-      stat.seigneurIds.forEach(seigneurId => {
-        const rankKey = getSeigneurRankKey(seigneurId);
-        stat.rankCounts[rankKey] = (stat.rankCounts[rankKey] || 0) + 1;
-      });
-      let points = stat.baronyCount;
-      cultureRankConfig.forEach(cfg => {
-        const count = stat.rankCounts[cfg.key] || 0;
-        points += count * cfg.points;
-      });
-      stat.points = points;
-      stat.name = cultureMapInfo[stat.cultureId]?.name || `Culture #${stat.cultureId}`;
-      stat.tooltipRows = buildCultureTooltipRows(stat);
-      return stat;
-    }).sort((a, b) => {
-      if (b.points !== a.points) return b.points - a.points;
-      return a.name.localeCompare(b.name, 'fr');
-    });
+    // The canonical ViewModel supplies culture and title references to the shared calculator.
+    const rows = CultureRanking.calculateCultureRanking(getVm()).map(stat => ({
+      ...stat, tooltipRows: buildCultureTooltipRows(stat)
+    }));
     cultureRankingBody.innerHTML = '';
     if (!rows.length) {
       const emptyRow = document.createElement('tr');

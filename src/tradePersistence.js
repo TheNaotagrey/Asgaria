@@ -1,4 +1,7 @@
+const { effectiveProperties } = require('../services/playerEffectService');
 const sqlite3 = require('sqlite3');
+const DomiciliationRules = require('./domiciliationRules');
+const { normalizeTradeResources } = require('./tradeValidation');
 const { allSql } = require('./sqliteTransaction');
 const { inventaireFields } = require('../transactions');
 const { calculateProjection } = require('./seigneurieProjection');
@@ -105,13 +108,15 @@ async function createTradeTransactionAtomically(databasePath, transaction) {
     // Re-read the transport and its prerequisites under the same lock as the debit.
     const player = await getSql(database, 'SELECT * FROM players WHERE id=?', [seigneurieId]);
     if (!player || player.inventaire_id !== inventoryId) throw clientError('Inventaire expéditeur introuvable.');
+    normalizeTradeResources(resources, inventaireFields);
+    if (!DomiciliationRules.canSend(player.type, resources)) throw clientError('Seuls les mercenaires peuvent envoyer des domiciliations.');
     const destination = await getSql(database, 'SELECT * FROM seigneuries WHERE id=? AND baronnie_id=?', [destinationId, targetBaronyId]);
     const origin = await getSql(database, 'SELECT 1 FROM seigneuries_info WHERE player_id=? AND baronnie_id=?', [seigneurieId, startBaronyId]);
     if (!destination || !origin) throw clientError('La seigneurie de départ ou de destination a changé.');
     const originUpdate = normalizeUpdatePosition({ year: player.update_year, number: player.update_number });
     const destinationUpdate = normalizeUpdatePosition({ year: destination.update_year, number: destination.update_number });
     const properties = await new Promise((resolve, reject) => database.all('SELECT * FROM infrastructure_properties', [], (error, rows) => error ? reject(error) : resolve(rows)));
-    const barony = await getSql(database, 'SELECT effects FROM barony_properties WHERE barony_id=?', [startBaronyId]);
+    const barony = await effectiveProperties(database,{...player,baronnie_id:startBaronyId});
     const buildingProperties = player.buildings && player.buildings !== '{}'
       ? await allSql(database, 'SELECT id, effects FROM building_properties') : [];
     const maxTransactions = tradeCapacity(player.infrastructures, properties, barony, player.buildings, buildingProperties)[type];
@@ -143,7 +148,7 @@ async function createTradeTransactionAtomically(databasePath, transaction) {
       const [destinationBuildings, destinationBarony] = await Promise.all([
         destination.buildings && destination.buildings !== '{}'
           ? allSql(database, 'SELECT * FROM building_properties') : [],
-        getSql(database, 'SELECT effects FROM barony_properties WHERE barony_id=?', [targetBaronyId])
+        effectiveProperties(database,destination)
       ]);
       const { capacities } = calculateProjection({ player: destination, inventory,
         buildingProperties: destinationBuildings, infrastructureProperties: properties, baronyProperties: destinationBarony });

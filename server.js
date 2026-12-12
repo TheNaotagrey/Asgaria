@@ -41,6 +41,9 @@ const { backfillTradeMessages } = require('./services/tradeMessagingService');
 
 const { auctionSchema, createAuctionRouter } = require('./services/auctionHouseService');
 const AuctionRules = require('./src/auctionRules');
+const EffectCatalog = require('./src/effectCatalog');
+const { effectiveProperties, getEffectiveProperties, createPlayerEffectsRouter } = require('./services/playerEffectService');
+const { migrateDomiciliations, domiciliationQuote, createDomiciliationRouter } = require('./services/domiciliationService');
 const { influenceSchema, createInfluenceRouter } = require('./services/influenceService');
 const configuredDatabasePath = (process.env.DATABASE_PATH || '').trim();
 const DATABASE_PATH = configuredDatabasePath && !['null', 'undefined'].includes(configuredDatabasePath.toLowerCase())
@@ -1295,8 +1298,8 @@ app.use((req,res,next)=>{
   next();
 });
 const browserSourceScripts = new Set([
-  'src/auctionrules.js',
-  'src/happinessrules.js',
+  'src/auctionrules.js', 'src/effectcatalog.js',
+  'src/happinessrules.js', 'src/domiciliationrules.js', 'src/effectsources.js', 'src/cultureranking.js',
   'src/gamerules.js',
   'src/playertypes.js', 'src/mapcore.js', 'src/bfs.js', 'src/viewmodellabels.js',
   'src/mapcanvasruntime.js', 'src/duchypiety.js', 'src/mapfilterruntime.js',
@@ -1393,6 +1396,8 @@ function getSeigneurie(req, select, cb) {
 // Authentication endpoints
 app.use('/api/messaging', createMessagingRouter(db, DATABASE_PATH));
 app.use('/api/auction_house', createAuctionRouter(DATABASE_PATH, isAdminActive));
+app.use('/api/admin/effects', createPlayerEffectsRouter(DATABASE_PATH, isAdminActive));
+app.use('/api/seigneurie/domiciliations', createDomiciliationRouter(DATABASE_PATH, isAdminActive));
 app.use('/api/seigneurie/influence', createInfluenceRouter(DATABASE_PATH, isAdminActive));
 app.post('/api/register', async (req, res) => {
   try {
@@ -2256,9 +2261,15 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
               productionDetails.or_.push({ label: 'Taxes', amount: taxGold, source: taxRate });
             }
             const employment = { employed: Math.max(employed - slaves, 0), slaves };
-            function finalize(barony, baronyProps) {
+            async function finalize(barony, baronyProps) {
+              let domiciliation;
+              try { if (baronyProps.baseEffects === undefined) baronyProps = await effectiveProperties(db,s);
+                domiciliation = await domiciliationQuote(db, s, inventaire, props, infraList, baronyProps); }
+              catch (error) { return handleError(res, error); }
+              const projectedPlayer = { ...s, population: Number(s.population) + (domiciliation.automatic ? domiciliation.populationGain : 0) };
+              if (projectedPlayer.population >= 120) projectedPlayer.beginner_protection = 0;
               const sharedProjection = calculateProjection({
-                player: s, inventory: inventaire, buildings, infrastructures,
+                player: projectedPlayer, inventory: inventaire, buildings, infrastructures,
                 buildingProperties: props, infrastructureProperties: infraList,
                 baronyProperties: baronyProps
               });
@@ -2279,6 +2290,10 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
                     }
                   });
                 });
+              }
+              if (!s.baronnie_id) for (const definition of safeParse(baronyProps.effects,[])) {
+                applySpellModifier(effectCtx,definition,1,definition.sourceLabel || 'Effets contextuels');
+                if (definition.type === 'unlock_page') new UnlockPageEffect(definition.page).apply(effectCtx,1,definition.sourceLabel);
               }
               const spellSuccess = 75 + (effectCtx.spellSuccessBonus || 0);
               const basicSpellDiscount = effectCtx.basicSpellDiscount || 0;
@@ -2318,16 +2333,18 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
                 const festivalBonus = festival && festival.update_year === updateStatus.current.year && festival.update_number === updateStatus.current.number ? festival.bonus : 0;
                 const happinessInput = { player: s, inventory: inventaire, buildings, buildingProperties: props, infrastructures, infrastructureProperties: infraList, lord: seig, barony, baronyProperties: baronyProps, festivalBonus };
                 const { idh, idhDetails } = calculateIDH(happinessInput);
-                const revoltPreview = updateHappinessPreview({ ...happinessInput, projection: sharedProjection });
+                const revoltPreview = updateHappinessPreview({ ...happinessInput, player: projectedPlayer, projection: sharedProjection });
               res.json({
                 seigneur: seig,
                 seigneurie: s,
                 barony,
                 inventaire,
+                domiciliation,
                 production: sharedProjection.production,
                 productionDetails: sharedProjection.productionDetails,
                 fields,
-                baronyProps,
+                baronyProps: { ...baronyProps, effects: baronyProps.baseEffects },
+                playerEffectProperties: baronyProps,
                 employment: sharedProjection.employment,
                 employmentDetails: sharedProjection.employmentDetails,
                 buildings,
@@ -2340,7 +2357,7 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
                 festival: festival && festival.update_year === updateStatus.current.year && festival.update_number === updateStatus.current.number ? { bonus: festivalBonus, value: festival.value, resources: safeParse(festival.resources_json, {}) } : null,
                 revoltPreview,
                 tradeLinkCounts,
-                unlockedPages: { ...effectCtx.unlockedPages, hotel_des_ventes: AuctionRules.calculateRules(s, props, infraList).unlocked },
+                unlockedPages: { ...effectCtx.unlockedPages, hotel_des_ventes: AuctionRules.calculateRules(s, props, infraList, baronyProps.effects).unlocked },
                 spellSuccess,
                 basicSpellDiscount,
                 advancedSpellDiscount,
@@ -2364,7 +2381,7 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
               });
             }
             if (s.baronnie_id) {
-              db.get('SELECT * FROM barony_properties WHERE barony_id=?', [s.baronnie_id], (err3, props) => {
+              getEffectiveProperties(db,s, (err3, props) => {
                 if (err3) return handleError(res, err3);
                 const baronyProps = props || {};
                 const baronyEffects = safeParse(baronyProps.effects, []);
@@ -2575,6 +2592,7 @@ app.post('/api/seigneurie/advance_update', async (req, res) => {
   }
 });
 app.post('/api/admin/seigneurie_update', requireAdmin, (req,res) => {
+  if (req.body.inventaire && Object.prototype.hasOwnProperty.call(req.body.inventaire, 'domiciliations')) return res.status(400).json({ error: 'Utilisez la correction dédiée des domiciliations.' });
   const { id, population, esclaves, religion_id, culture_id, inventaire, buildings, infrastructures } = req.body;
   db.get('SELECT * FROM seigneuries WHERE id=?', [id], (err, seigRow) => {
     if(err) return handleError(res, err);
@@ -2745,7 +2763,7 @@ app.use('/api/baronies', crudRoutes('baronies', baronyFields));
 
 const baronyPropFields = ['barony_id','water_access','sea_access','has_or','has_argent','has_fer','has_pierre','has_epices','has_perle','has_encens','has_huiles','has_pierre_precieuses','has_soie','has_sel','has_fourrure','has_teinture','has_ivoire','has_vin','field_limit','fishing_limit','high_sea_boat_limit','effects'];
 const baronyPropRouter = crudRoutes('barony_properties', baronyPropFields);
-app.use('/api/barony_properties', requireAdmin, baronyPropRouter);
+app.use('/api/barony_properties', requireAdmin, validateCatalogEffects('barony'), baronyPropRouter);
 
 const tagFields = ['label'];
 const tagsRouter = crudRoutes('tags', tagFields);
@@ -2803,35 +2821,17 @@ function validateConstructionType(table) {
     }
   };
 }
-function validateConstructionEffects(req, res, next) {
-  if (!['POST', 'PUT'].includes(req.method) || req.body.effects === undefined) return next();
-  if (!isAdminActive(req.session ? req.session.user : null)) return res.status(403).json({ error: 'Accès interdit' });
-  try {
-    const effects = AuctionRules.validateEffects(req.body.effects);
-    const recipes = new Set();
-    for (const effect of effects) {
-      if (effect.lifetime_max != null && (effect.type !== 'instant_production' ||
-          !Number.isSafeInteger(effect.lifetime_max) || effect.lifetime_max < 1)) {
-        throw new Error('Le maximum à vie doit être un entier positif pour une production instantanée.');
-      }
-      if (effect.type === 'advanced_spell_max' && (!Number.isSafeInteger(effect.amount) || effect.amount < 1)) {
-        throw new Error('Le nombre de places de sorts avancés doit être un entier positif.');
-      }
-      const group = effect.exclusive_group;
-      if (group == null) continue;
-      if (effect.type !== 'instant_production' || typeof group !== 'string' ||
-          group.length > 40 || group !== group.trim()) {
-        throw new Error('Nom de groupe de recettes invalide.');
-      }
-      if (!group) continue;
-      const key = JSON.stringify([group, effect.resource]);
-      if (recipes.has(key)) throw new Error('Les recettes d’un même groupe doivent produire des ressources différentes.');
-      recipes.add(key);
-    }
-    next();
-  }
-  catch (error) { res.status(400).json({ error: error.message }); }
+function validateCatalogEffects(context) {
+  return (req, res, next) => {
+    if (!['POST', 'PUT'].includes(req.method) || req.body.effects === undefined) return next();
+    if (!isAdminActive(req.session?.user)) return res.status(403).json({ error: 'Accès interdit' });
+    try {
+      req.body.effects = JSON.stringify(EffectCatalog.validate(req.body.effects, { context, resources: inventaireFields }));
+      next();
+    } catch (error) { res.status(400).json({ error: error.message }); }
+  };
 }
+const validateConstructionEffects = validateCatalogEffects('building');
 app.use('/api/building_properties', validateConstructionEffects, validateConstructionType('building_properties'), validateBuildingDefinition(db), buildingPropsRouter);
 
 const infraPropFields = ['player_type','pirate_site','revolt_destructible','label','type','max','workers_per_building','effects','costs','absolute_restrictions','restrictions','description'];
@@ -2840,7 +2840,7 @@ infraPropsRouter.use((req,res,next)=>{
   if(['POST','PUT','DELETE'].includes(req.method)) return requireAdmin(req,res,next);
   next();
 });
-app.use('/api/infrastructure_properties', validateConstructionEffects, validateConstructionType('infrastructure_properties'), (req, res, next) => {
+app.use('/api/infrastructure_properties', validateCatalogEffects('infrastructure'), validateConstructionType('infrastructure_properties'), (req, res, next) => {
   if (!['POST', 'PUT'].includes(req.method)) return next();
   if (!isAdminActive(req.session.user)) return res.status(403).json({ error: 'Accès interdit' });
   if (req.body.player_type === 'pirate') {
@@ -2871,7 +2871,7 @@ spellsRouter.use((req,res,next)=>{
   if(['POST','PUT','DELETE'].includes(req.method)) return requireAdmin(req,res,next);
   next();
 });
-app.use('/api/spells', spellsRouter);
+app.use('/api/spells', validateCatalogEffects('spell'), spellsRouter);
 
 function applySpellModifier(effectCtx, definition, count, label) {
   let effect = null;
@@ -2880,7 +2880,7 @@ function applySpellModifier(effectCtx, definition, count, label) {
   else if (definition.type === 'spell_advanced_discount') effect = new SpellAdvancedDiscountEffect(definition.amount || 0);
   else if (definition.type === 'spell_range') effect = new SpellRangeEffect(definition.amount || 0);
   else if (definition.type === 'spell_max_per_month') effect = new SpellMaxPerMonthEffect(definition.amount || 0);
-  if (effect) effect.apply(effectCtx, count, label);
+  if (effect) effect.apply(effectCtx, count, definition.sourceLabel || label);
 }
 
 function getSpellEffectContext(seigneurie, callback) {
@@ -2899,8 +2899,7 @@ function getSpellEffectContext(seigneurie, callback) {
         applySpellModifier(effectCtx, definition, count, property.label || property.type);
       });
     });
-    if (!seigneurie.baronnie_id) return callback(null, effectCtx);
-    db.get('SELECT effects FROM barony_properties WHERE barony_id=?', [seigneurie.baronnie_id], (baronyErr, properties) => {
+    getEffectiveProperties(db,seigneurie, (baronyErr, properties) => {
       if (baronyErr) return callback(baronyErr);
       safeParse(properties && properties.effects, []).forEach(definition => {
         applySpellModifier(effectCtx, definition, 1, 'Baronnie');
@@ -3258,7 +3257,7 @@ function canConstruct(db, srow, id, qty, cb){
     Object.entries(costObj).forEach(([res, val]) => {
       costs[res] = (parseInt(val, 10) || 0) * qty;
     });
-    db.get('SELECT * FROM barony_properties WHERE barony_id=?', [srow.baronnie_id], (err2, props) => {
+    getEffectiveProperties(db,srow, (err2, props) => {
       if (err2) return cb(err2);
       const barProps = props || {};
       let max = Infinity;
@@ -3433,7 +3432,7 @@ function canConstructInfra(db, srow, id, qty, cb){
     const effects = safeParse(iprop.effects, []);
     const costs = {};
     Object.entries(costObj).forEach(([res, val]) => { costs[res] = (parseInt(val,10) || 0) * qty; });
-    db.get('SELECT * FROM barony_properties WHERE barony_id=?', [srow.baronnie_id], (err2, props) => {
+    getEffectiveProperties(db,srow, (err2, props) => {
       if(err2) return cb(err2);
       const barProps = props || {};
       let max = Infinity;
@@ -3549,7 +3548,7 @@ app.post('/api/building', async (req, res) => {
           (error, rows) => error ? reject(error) : resolve(rows || []))),
         new Promise((resolve, reject) => transactionDb.all('SELECT * FROM infrastructure_properties', [],
           (error, rows) => error ? reject(error) : resolve(rows || []))),
-        srow.baronnie_id ? getSql(transactionDb, 'SELECT * FROM barony_properties WHERE barony_id=?', [srow.baronnie_id]) : Promise.resolve(null)
+        effectiveProperties(transactionDb,srow)
       ]);
       const inventoryAfterCosts = { ...inventoryBefore };
       for (const [resource, cost] of Object.entries(info.costs)) {
@@ -3638,9 +3637,7 @@ app.post('/api/infrastructure', async (req, res) => {
           (error, rows) => error ? reject(error) : resolve(rows || []))),
         new Promise((resolve, reject) => transactionDb.all('SELECT * FROM infrastructure_properties', [],
           (error, rows) => error ? reject(error) : resolve(rows || []))),
-        player.baronnie_id
-          ? getSql(transactionDb, 'SELECT * FROM barony_properties WHERE barony_id=?', [player.baronnie_id])
-          : Promise.resolve(null)
+        effectiveProperties(transactionDb,player)
       ]);
       if (!inventoryBefore) {
         const error = new Error('Inventaire introuvable.');
@@ -4741,6 +4738,7 @@ async function startServerWhenSchemaReady(attempt = 0) {
     await migrateConstructionCatalog(DATABASE_PATH);
     await migrateConstructionTypes(DATABASE_PATH);
     await migrateCharacterMessages(DATABASE_PATH);
+    await migrateDomiciliations(DATABASE_PATH);
     await withImmediateTransaction(DATABASE_PATH, async transactionDb => {
       const spellColumns = await allSql(transactionDb, 'PRAGMA table_info(spells)');
       if (!spellColumns.some(column => column.name === 'learning_costs')) {

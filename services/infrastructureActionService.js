@@ -1,3 +1,4 @@
+const { effectiveProperties } = require('./playerEffectService');
 const { instantProductionState, lifetimeProductionState } = require('../src/gameRules');
 const { isBuildingAvailable } = require('../src/playerTypes');
 const { inventaireFields } = require('../transactions');
@@ -58,7 +59,7 @@ async function loadContext(database, player) {
   const [buildingProperties, infrastructureProperties, baronyProperties] = await Promise.all([
     allSql(database, 'SELECT * FROM building_properties'),
     allSql(database, 'SELECT * FROM infrastructure_properties'),
-    player.baronnie_id ? getSql(database, 'SELECT * FROM barony_properties WHERE barony_id=?', [player.baronnie_id]) : Promise.resolve(null)
+    effectiveProperties(database,player)
   ]);
   return { inventory, buildingProperties, infrastructureProperties, baronyProperties };
 }

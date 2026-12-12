@@ -1,3 +1,4 @@
+const { effectiveProperties } = require('./playerEffectService');
 const express = require('express');
 const sqlite3 = require('sqlite3');
 const Rules = require('../src/auctionRules');
@@ -47,12 +48,12 @@ async function resolvePlayer(db, actor, playerId) {
 async function context(db, player) {
   const [buildingProperties, infrastructureProperties, baronyProperties, inventory] = await Promise.all([
     allSql(db, 'SELECT * FROM building_properties'), allSql(db, 'SELECT * FROM infrastructure_properties'),
-    player.baronnie_id ? getSql(db, 'SELECT * FROM barony_properties WHERE barony_id=?', [player.baronnie_id]) : null,
+    effectiveProperties(db,player),
     getSql(db, 'SELECT * FROM inventaire WHERE id=?', [player.inventaire_id])
   ]);
   if (!inventory) fail(400, 'inventory_missing', 'Inventaire introuvable.');
   let rules;
-  try { rules = Rules.calculateRules(player, buildingProperties, infrastructureProperties); Rules.periodIndex(position(player)); }
+  try { rules = Rules.calculateRules(player, buildingProperties, infrastructureProperties, baronyProperties?.effects); Rules.periodIndex(position(player)); }
   catch (error) { fail(400, 'invalid_configuration', error.message); }
   const projection = calculateProjection({ player, inventory, buildingProperties, infrastructureProperties, baronyProperties });
   return { player, inventory, rules, projection, buildingProperties, infrastructureProperties, baronyProperties,
@@ -129,6 +130,7 @@ async function depositOffer({ dbPath, actor, playerId, body }) {
     const ctx = await context(db, player);
     requireAccess(ctx); expectedPeriod(player, body.expected_update);
     const goods = lot(body.lot, player.type);
+    if (goods.resource === 'domiciliations' && player.type !== 'mercenaire') fail(403, 'domiciliation_restricted', 'Seuls les mercenaires peuvent vendre des domiciliations.');
     if (!Array.isArray(body.prices) || body.prices.length < 1 || body.prices.length > 2) fail(400, 'invalid_prices', 'Proposez un ou deux prix alternatifs.');
     const prices = body.prices.map(price => lot(price, player.type));
     const count = await getSql(db, "SELECT COUNT(*) AS count FROM auction_offers WHERE seller_id=? AND state='open'", [player.id]);
@@ -158,6 +160,7 @@ async function buyOffer({ dbPath, actor, playerId, offerId, body }) {
     const prices = JSON.parse(offer.prices_json);
     if (!Number.isInteger(body.price_index) || body.price_index < 0 || body.price_index >= prices.length) fail(400, 'invalid_price', 'Choisissez un prix proposé par le vendeur.');
     const price = lot(prices[body.price_index], buyer.type);
+    if (price.resource === 'domiciliations' && buyer.type !== 'mercenaire') fail(403, 'domiciliation_restricted', 'Seuls les mercenaires peuvent payer en domiciliations.');
     lot(price, seller.type);
     const goods = lot({ resource: offer.resource, amount: offer.amount }, buyer.type);
     if ((Number(buyerCtx.inventory[price.resource]) || 0) < price.amount) {
@@ -236,6 +239,7 @@ async function readAuction({ dbPath, actor, playerId, view = 'catalog', before }
         JOIN seigneurs g ON g.id=p.seigneur_id WHERE ${filter} AND o.id<? ORDER BY o.id DESC LIMIT 51`, [...params, cursor]);
       rows = rows.map(row => {
         const offer = presentOffer(row);
+        offer.prices = offer.prices.map(price => ({ ...price, can_pay: price.resource !== 'domiciliations' || player.type === 'mercenaire' }));
         if (view !== 'catalog') return offer;
         const canBuy = Rules.periodIndex(position(player)) >= Rules.periodIndex(offer.update);
         return { ...offer, can_buy: canBuy, purchase_block_reason: canBuy ? null :

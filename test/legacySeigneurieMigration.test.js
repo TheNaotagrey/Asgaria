@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const sqlite3 = require('sqlite3');
+const http = require('node:http');
 
 const serverPath = path.join(__dirname, '..', 'server.js');
 
@@ -42,6 +43,16 @@ async function startAndRead(directory) {
   try {
     for (let attempt = 0; attempt < 100; attempt++) {
       if (child.exitCode !== null) throw new Error('Le serveur de test a quitté prématurément.');
+      // La vue peut exister avant la fin des migrations asynchrones de protection.
+      // Attendre le démarrage réel empêche de lire un état intermédiaire puis de tuer le serveur.
+      const ready = await new Promise(resolve => {
+        const request = http.get(`http://127.0.0.1:${port}/api/religions`, response => {
+          response.resume(); resolve(response.statusCode === 200);
+        });
+        request.on('error', () => resolve(false));
+        request.setTimeout(500, () => request.destroy());
+      });
+      if (!ready) { await new Promise(resolve => setTimeout(resolve, 100)); continue; }
       const database = new sqlite3.Database(path.join(directory, 'asgaria.db'), sqlite3.OPEN_READONLY);
       try {
         const rows = await query(database, 'SELECT id, baronnie_id, tax_rate, spells_cast, type, beginner_protection FROM seigneuries ORDER BY id');

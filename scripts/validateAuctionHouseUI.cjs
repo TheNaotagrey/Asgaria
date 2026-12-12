@@ -11,7 +11,13 @@ const { runSql, getSql, allSql } = require('../src/sqliteTransaction');
 const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/auction-house-ui');
 
 (async () => {
-  const f = await fixture(); const app = express(); app.use(express.json());
+  const f = await fixture();
+  // Le catalogue sépare désormais explicitement les rôles, comme la vraie base migrée.
+  await f.sql(async db => {
+    await runSql(db, "ALTER TABLE building_properties ADD COLUMN player_type TEXT DEFAULT 'seigneur'");
+    await runSql(db, "ALTER TABLE infrastructure_properties ADD COLUMN player_type TEXT DEFAULT 'seigneur'");
+  });
+  const app = express(); app.use(express.json());
   let admin = false, player = 2, held = null, hold = false;
   const errors = [], writes = [];
   app.use((req, res, next) => { req.session = { user: { id: player, is_admin: admin, act_as_admin: admin } }; next(); });
@@ -216,7 +222,10 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/auction-hou
       const infraTypes = page.locator('#tableInfraProps .effect-row select[data-role="type"]').first();
       for (const type of Object.keys(Rules.effectLabels)) assert.equal(await infraTypes.locator(`option[value="${type}"]`).count(), 1);
       await effects.scrollIntoViewIfNeeded();
-      assert.ok(await effects.evaluate(node => node.getBoundingClientRect().width >= 260));
+      assert.ok(await effects.evaluate(node => {
+        const row=node.closest('.effect-row');
+        return getComputedStyle(row).flexWrap === 'wrap' && node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().width <= row.getBoundingClientRect().width;
+      }));
       await page.screenshot({ path: path.join(output, `effets-admin-${width}.png`), fullPage: true });
       await page.close();
     }

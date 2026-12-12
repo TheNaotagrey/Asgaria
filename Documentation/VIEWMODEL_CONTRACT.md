@@ -77,3 +77,6 @@ Les références `barony.defacto.*` doivent correspondre à la logique de colora
 - à ce rang seulement, préférence au titre de jure s'il est détenu;
 - sinon premier titre détenu à ce rang;
 - si le détenteur n'a pas de titre supérieur, recherche dans la chaîne des suzerains.
+# Classement culturel partagé
+
+`src/cultureRanking.js` possède la fonction `calculateCultureRanking(vm)` et la configuration `cultureRankConfig`, extraites de `viewer.js`. La carte et le service de domiciliation appellent cette même fonction. Elle lit les baronnies canoniques, leur culture, leur propriétaire et `seigneur.highestTitleRank` ; aucune hiérarchie parallèle n’est reconstruite dans les interfaces. Les pondérations et le départage par nom restent ceux de la carte existante.

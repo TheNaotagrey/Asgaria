@@ -78,7 +78,18 @@ test('la prévision conserve le déficit complet des vivres et indique famine et
   assert.match(html, /prod-positive">\+5/);
   assert.match(context.renderUpdatePreview({ vivres: 0 }, { vivres: -1500 }, {}, 3), /Famine : 3 morts/);
   assert.doesNotMatch(context.renderUpdatePreview({ vivres: 100 }, { vivres: -50 }, {}, 100), /Famine/);
-  assert.equal(context.renderUpdatePreview({}, { vivres: 0 }, {}, 100), '');
+  assert.match(context.renderUpdatePreview({}, { vivres: 0 }, {}, 100), /Population prévue : 100 habitants/);
+  const arrivals = { automatic: true, populationGain: 60 };
+  const nourished = context.renderUpdatePreview({ vivres: 2000 }, { vivres: -975 }, {}, 5, arrivals);
+  assert.match(nourished, /prod-positive">\+60/);
+  assert.match(nourished, /Population prévue : 65 habitants/);
+  assert.doesNotMatch(nourished, /Famine/);
+  const starving = context.renderUpdatePreview({ vivres: 0 }, { vivres: -975 }, {}, 5, arrivals);
+  assert.match(starving, /prod-positive">\+27/);
+  assert.match(starving, /Population prévue : 32 habitants · Domiciliations : \+60 · Famine : 33 morts/);
+  const mercenary = context.renderUpdatePreview({}, {}, {}, 5, { ...arrivals, automatic: false });
+  assert.match(mercenary, /Population prévue : 5 habitants/);
+  assert.doesNotMatch(mercenary, /Domiciliations/);
 });
 
 test('le rendu des dates transmet chaque élément à timeago et prévoit un repli local', () => {

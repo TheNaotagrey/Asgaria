@@ -1,0 +1,37 @@
+(function (root, factory) {
+  const api = factory(typeof module === 'object' && module.exports ? require('./effectCatalog') : root.EffectCatalog);
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.EffectSources = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (EffectCatalog) {
+  const contextualTypes = EffectCatalog.definitions.filter(d => EffectCatalog.available(d.id, 'source')).map(d => d.id);
+  function parse(value, fallback) {
+    if (value && typeof value === 'object') return value;
+    return value ? JSON.parse(value) : fallback;
+  }
+  function constructionSources(player, buildingProperties = [], infrastructureProperties = []) {
+    const sources = [];
+    for (const [properties, possessions, field] of [
+      [buildingProperties, parse(player.buildings, {}), 'active'],
+      [infrastructureProperties, parse(player.infrastructures, {}), 'built']
+    ]) for (const property of properties) {
+      if ((property.player_type || 'seigneur') !== (player.type || 'seigneur')) continue;
+      const entry = possessions[property.id];
+      const count = typeof entry === 'number' ? (field === 'built' ? entry : 0) : Number(entry?.[field]) || 0;
+      if (count) sources.push({ label: property.label || property.type || 'Construction', count, effects: parse(property.effects, []) });
+    }
+    return sources;
+  }
+  function total(type, sources) {
+    let amount = 0;
+    const details = [];
+    for (const source of sources) for (const effect of parse(source.effects, [])) {
+      if (effect.type !== type) continue;
+      const contribution = effect.amount * source.count;
+      if (!Number.isSafeInteger(contribution) || !Number.isSafeInteger(amount + contribution)) throw new Error('Le total des effets dépasse la quantité entière autorisée.');
+      amount += contribution;
+      details.push({ label: effect.sourceLabel || source.label, amount: contribution, source: source.count });
+    }
+    return { amount, details };
+  }
+  return { contextualTypes, constructionSources, total };
+});

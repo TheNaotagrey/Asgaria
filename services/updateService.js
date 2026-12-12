@@ -1,3 +1,4 @@
+const { effectiveProperties } = require('./playerEffectService');
 const sqlite3 = require('sqlite3');
 const { inventaireFields } = require('../transactions');
 const { calculateProjection } = require('../src/seigneurieProjection');
@@ -13,7 +14,8 @@ const { calculateIDH, revoltRisk, resolveRevolt } = require('../src/happinessRul
 
 const { receiveTrade } = require('../src/tradePersistence');
 const { expireOffers } = require('./auctionHouseService');
-const RULESET_VERSION = '1026-1.4-duchy-influence';
+const { domiciliationQuote } = require('./domiciliationService');
+const RULESET_VERSION = '1026-1.5-domiciliations';
 
 function serviceError(status, code, message) {
   const error = new Error(message);
@@ -96,14 +98,17 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
     const [buildingProperties, infrastructureProperties, baronyProperties, policy, lord, barony, festival] = await Promise.all([
       allSql(database, 'SELECT * FROM building_properties'),
       allSql(database, 'SELECT * FROM infrastructure_properties'),
-      row.baronnie_id ? getSql(database, 'SELECT * FROM barony_properties WHERE barony_id=?', [row.baronnie_id]) : Promise.resolve(null),
+      effectiveProperties(database,row),
       readPolicy(database, now),
       getSql(database, 'SELECT * FROM seigneurs WHERE id=?', [row.seigneur_id]),
       row.baronnie_id ? getSql(database, 'SELECT * FROM baronies WHERE id=?', [row.baronnie_id]) : Promise.resolve(null),
       getSql(database, 'SELECT * FROM player_festivals WHERE player_id=?', [row.id])
     ]);
+    const domiciliation = await domiciliationQuote(database, row, inventory, buildingProperties, infrastructureProperties, baronyProperties);
+    const arrivalPopulation = Number(row.population) + (domiciliation.automatic ? domiciliation.populationGain : 0);
+    if (!Number.isSafeInteger(arrivalPopulation) || arrivalPopulation < 0) throw serviceError(400, 'population_overflow', 'La population résultante est trop élevée.');
     const projection = calculateProjection({
-      player: row, inventory, buildings: row.buildings, infrastructures: row.infrastructures,
+      player: { ...row, population: arrivalPopulation }, inventory, buildings: row.buildings, infrastructures: row.infrastructures,
       buildingProperties, infrastructureProperties, baronyProperties
     });
     if (projection.employment.employed > (Number(row.population) || 0)) {
@@ -119,7 +124,17 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
     const state = { ...inventory };
     const events = [];
     const overflow = {};
-    let population = Number(row.population) || 0;
+    if (domiciliation.automatic && domiciliation.cards) {
+      state.domiciliations = 0;
+      // Persist the intermediate peak so the irreversible SQLite protection rule sees it,
+      // even when famine later lowers the population in this same transaction.
+      await runSql(database, 'UPDATE players SET population=? WHERE id=?', [arrivalPopulation, row.id]);
+      if (arrivalPopulation >= 120) row.beginner_protection = 0;
+      await runSql(database, 'INSERT INTO transactions (seigneurie_id,resource,amount) VALUES (?,?,?)', [row.id, 'domiciliations', -domiciliation.cards]);
+      events.push({ type: 'domiciliation', title: 'Arrivée de population',
+        details: `${domiciliation.cards} carte(s) de domiciliation : +${domiciliation.populationGain} habitants (${domiciliation.perCard} par carte ; base ${domiciliation.base}, effets +${domiciliation.bonus}).`, ...domiciliation });
+    }
+    let population = arrivalPopulation;
     let famineDeaths = 0;
     for (const [resource, rawDelta] of Object.entries(projection.production)) {
       if (!inventaireFields.includes(resource)) continue;
@@ -196,6 +211,7 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
     const after = snapshot({ ...row, population, infrastructures: JSON.stringify(renewedInfrastructures), land_transactions: 0, naval_transactions: 0, spells_cast: 0 }, state, next);
     const delta = {
       population: after.population - before.population,
+      domiciliation,
       inventory: Object.fromEntries(inventaireFields.map(field => [field, after.inventory[field] - before.inventory[field]])),
       production: projection.production,
       tax: projection.tax,

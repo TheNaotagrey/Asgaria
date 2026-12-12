@@ -52,10 +52,7 @@ function validateSpecialist(body) {
       (!produces && (monthlyLimit || Object.keys(productionCosts).length))) {
     throw new Error('Renseignez la ressource et la quantité produite ensemble.');
   }
-  const effects = parse(body.effects, []);
-  if (!Array.isArray(effects) || effects.some(effect => !effect || typeof effect.type !== 'string')) {
-    throw new Error('Les effets doivent former une liste d’effets configurés.');
-  }
+  const effects = require('../src/effectCatalog').validate(parse(body.effects, []), { context: 'specialist', resources: inventaireFields });
   return {
     player_type: body.player_type, label: body.label.trim(), costs: JSON.stringify(costs),
     rank_costs: JSON.stringify(rankCosts), max_count: maxCount, location, prerequisite_id: prerequisite,
