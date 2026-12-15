@@ -21,3 +21,36 @@ test('la remise à zéro préserve les bâtiments inactifs et les travailleurs a
   assert.equal(resetMonthlyUses(state,[{id:1,effects:[{type:'instant_production',uses_per_month:10}]}])[1].effect_0_remaining,20);
   assert.equal(state[1].effect_0_remaining,0);
 });
+
+test('les caravanes ont un plafond de construction, distinct des transactions', () => {
+  const { constructionMaximum, constructionTags } = require('../src/gameRules');
+  const caravan = { label: 'Caravane', max: '{"tag":3,"per":1}' };
+  for (const type of ['seigneur', 'eveque']) {
+    const player = { type, infrastructures: { 1: 1, 2: { built: 1 } } };
+    const properties = [5, 25].map((amount, i) => ({ id: i+1, player_type: type, effects: [{ type: 'tag', tag: 3, amount }] }));
+    const max = props => constructionMaximum(player, caravan, constructionTags(player, [], props), {});
+    assert.equal(max([]), 5);
+    assert.equal(max(properties.slice(0,1)), 10);
+    assert.equal(max(properties.slice(1)), 30);
+    assert.equal(max(properties), 35);
+    assert.equal(constructionMaximum(player, { ...caravan, label: 'Autre' }, {}, {}), 0);
+    assert.equal(tradeCapacity(player.infrastructures, properties).land, 0);
+  }
+});
+
+test('le Bourg augmente uniquement les trois limites de base, sans composition', () => {
+  const { constructionMaximum } = require('../src/gameRules');
+  const { total, passiveSources } = require('../src/effectSources');
+  const barony = { field_limit: 40, fishing_limit: 20, high_sea_boat_limit: 15 };
+  for (const built of [0,1,2]) {
+    const sources = passiveSources({ infrastructures: { 1: { built } } }, {
+      infrastructureProperties: [{ id: 1, effects: [{ type: 'barony_limit_bonus', amount: 100 }] }]
+    });
+    const bonus = total('barony_limit_bonus', sources).amount;
+    for (const [max, base] of Object.entries(barony)) {
+      assert.equal(constructionMaximum({}, { max }, {}, barony, bonus), base * (1 + built));
+    }
+    assert.equal(constructionMaximum({}, { max: '4' }, {}, barony, bonus), 4);
+    assert.equal(constructionMaximum({}, { max: 'field_limit' }, {}, { field_limit: 0 }, bonus), 0);
+  }
+});

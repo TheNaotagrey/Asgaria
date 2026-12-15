@@ -129,13 +129,13 @@ test('mer : compter les zones, indépendamment du poids des connexions', async (
     assert.equal(result.cost, 10); assert.equal(result.distance, 7);
   } finally { f.cleanup(); }
 });
-test('terre : or et deux influences du même duché', async () => {
+test('terre : pierres et deux influences du même duché', async () => {
   const f = await fixture();
   try {
     const result = await createTradeLinkAtomically(f.dbPath, link(f, { type: 'land', targetId: 3, storedPath: [] }));
-    assert.equal(result.cost, 3); assert.equal(result.resource, 'or_'); assert.equal(result.influence[0].amount, 2);
+    assert.equal(result.cost, 3); assert.equal(result.resource, 'pierre'); assert.equal(result.influence[0].amount, 2);
     const inv = await f.sql(db => getSql(db, 'SELECT * FROM inventaire WHERE id=1'));
-    assert.equal(inv.rhum, 100); assert.equal(inv.or_, 997);
+    assert.equal(inv.rhum, 100); assert.equal(inv.or_, 1000); assert.equal(inv.pierre, 97);
   } finally { f.cleanup(); }
 });
 test('refus atomiques : rhum, influence distante, duché, chemin ou propriétaire', async () => {
@@ -185,5 +185,21 @@ test('envoi : influence conserve son duché, refus insuffisant et annulation du 
     await f.sql(db => runSql(db, "CREATE TRIGGER fail_credit BEFORE UPDATE ON player_duchy_influence WHEN NEW.player_id=2 BEGIN SELECT RAISE(ABORT,'Crédit refusé'); END"));
     await assert.rejects(transferInfluence(args), /Crédit refusé/);
     assert.equal(await f.sql(async db => (await getSql(db, 'SELECT amount FROM player_duchy_influence WHERE player_id=1 AND duchy_id=1')).amount), 6);
+  } finally { f.cleanup(); }
+});
+
+test('terre : le prix ignore les poids et le débit est annulé en cas de manque', async () => {
+  const f = await fixture();
+  try {
+    const payload = link(f, { type: 'land', targetId: 3, storedPath: [2] });
+    await f.sql(db => runSql(db,'INSERT INTO barony_connections VALUES (2,3,9)'));
+    await f.sql(db => runSql(db,'UPDATE inventaire SET pierre=5 WHERE id=1'));
+    await assert.rejects(createTradeLinkAtomically(f.dbPath, payload), /pierre/);
+    assert.equal((await f.sql(db => getSql(db,'SELECT count(*) AS n FROM influence_events'))).n, 0);
+    await f.sql(db => runSql(db,'UPDATE inventaire SET pierre=6 WHERE id=1'));
+    const result = await createTradeLinkAtomically(f.dbPath, payload);
+    assert.equal(result.cost, 6);
+    assert.equal(result.distance, 11);
+    assert.equal((await f.sql(db => getSql(db,'SELECT pierre FROM inventaire WHERE id=1'))).pierre, 0);
   } finally { f.cleanup(); }
 });

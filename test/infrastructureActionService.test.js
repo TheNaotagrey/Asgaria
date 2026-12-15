@@ -171,3 +171,24 @@ test('chaque exemplaire de Forge choisit sa recette et conserve les utilisations
     }
   } finally { db.cleanup(); }
 });
+
+test('Haras : 10, 15 ou 20 chevaux, contrôle du cumul et du retrait en cours de mois', async () => {
+  for (const built of [0,1,2]) {
+    const f = await fixture({ infrastructures: { 7: { built: 1, effect_0_remaining: 10 }, 8: { built } },
+      effects: [{ type: 'instant_production', resource: 'chevaux', amount: 1, per_building: false, uses_per_month: 10 }] });
+    try {
+      const sql = fn => withImmediateTransaction(f.dbPath, fn);
+      await sql(db => runSql(db, "INSERT INTO infrastructure_properties VALUES(8,'civil','Haras',0,?)",
+        [JSON.stringify([{ type: 'monthly_production_bonus', resource: 'chevaux', amount: 5 }])]));
+      const use = quantity => useInfrastructureProduction({ dbPath: f.dbPath, actor, infrastructureId: 7, effectIndex: 0, quantity });
+      await use(9);
+      await use(1 + built * 5);
+      await assert.rejects(use(1), /Utilisations insuffisantes/);
+      if (built) {
+        await destroyInfrastructure({ dbPath: f.dbPath, actor, infrastructureId: 8, quantity: 1 });
+        await assert.rejects(use(1), /Utilisations insuffisantes/);
+      }
+      assert.equal((await sql(db => getSql(db,'SELECT chevaux FROM inventaire WHERE id=1'))).chevaux, 10 + built * 5);
+    } finally { f.cleanup(); }
+  }
+});

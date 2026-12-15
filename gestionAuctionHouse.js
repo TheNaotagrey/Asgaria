@@ -321,11 +321,12 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   document.addEventListener('gestion:player-context', event => {
     selected = event.detail.seigneurieId || null;
+    tab.style.display = event.detail.auctionUnlocked ? '' : 'none';
     generation++; state = null; rows = []; more = false; view = 'catalog'; renderedData = null;
     lists = {mine:{rows:[],has_more:false},catalog:{rows:[],has_more:false},history:{rows:[],has_more:false}};
     load();
   });
-  tab.addEventListener('click', () => { if (state && !pending) load(); });
+  tab.addEventListener('click', () => { if (!loading && !pending) load(); });
   // Refresh only while visible; changing tabs or characters invalidates stale results.
   setInterval(() => {
     if (state && panel.classList.contains('active') && !document.hidden && !pending && !document.querySelector('.auction-dialog')) return load(false, true);

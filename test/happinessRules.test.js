@@ -29,9 +29,9 @@ test('le tirage utilise une borne inclusive et ne tire jamais pour un débutant'
   assert.equal(resolveRevolt({ ...args, random: () => .15 }).occurred, false);
   assert.equal(resolveRevolt({ ...args, risk: revoltRisk(0, { beginner_protection: 1 }), random: () => { throw Error('tirage interdit'); } }).occurred, false);
 });
-test('destruction sans remplacement, réglage administrateur et protection de la trésorerie', () => {
+test('destruction sans remplacement, réglage administrateur et réduction configurable des vols', () => {
   const infrastructures = { 1: { built: 2, effect_0_workers: 5 }, 2: { built: 1 }, 3: { built: 1 } };
-  const properties = [{ id: 1, type: 'civil', label: 'Forge', revolt_destructible: 1 }, { id: 2, type: 'civil', label: 'Trésorerie', revolt_destructible: 0 }, { id: 3, type: 'militaire', label: 'Tour', revolt_destructible: 0 }];
+  const properties = [{ id: 1, type: 'civil', label: 'Forge', revolt_destructible: 1 }, { id: 2, type: 'civil', label: 'Place d’exécution', effects: [{ type: 'revolt_theft_reduction', amount: 25 }], revolt_destructible: 0 }, { id: 3, type: 'militaire', label: 'Tour', revolt_destructible: 0 }];
   const result = resolveRevolt({ risk: revoltRisk(0), population: 500, inventory: { or_: 100, points_magique: 100, esclaves: 50 }, infrastructures, properties, random: () => 0 });
   assert.equal(result.losses.stolen.or_, 60);
   assert.equal(result.losses.stolen.points_magique, undefined);
@@ -54,4 +54,14 @@ test('prévision et résolution calculent le même IDH après famine et fête', 
   assert.equal(preview.idh, actual.idh);
   assert.equal(preview.famineDeaths, 10);
   assert.equal(preview.chance, 0);
+});
+
+test('les vols ne dépendent plus du nom Trésorerie et ne deviennent jamais négatifs', () => {
+  const { revoltLosses } = require('../src/happinessRules');
+  const stolen = effects => revoltLosses(revoltRisk(0), 500, { or_: 100 }, { 1: 2 },
+    [{ id: 1, label: 'Trésorerie', effects }]).stolenPercent;
+  assert.equal(stolen([]), 80);
+  assert.equal(stolen([{ type: 'revolt_theft_reduction', amount: 25 }]), 40);
+  assert.equal(stolen([{ type: 'revolt_theft_reduction', amount: 60 }]), 0);
+  assert.throws(() => require('../src/effectCatalog').validate([{ type: 'revolt_theft_reduction', amount: 101 }]));
 });

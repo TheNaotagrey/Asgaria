@@ -5,6 +5,8 @@ description: Use when asked to read, review, update, or comment on Asgaria cards
 
 # Trello Asgaria
 
+- Pour toute tâche Trello, y compris la lecture et la connexion, utiliser exclusivement le navigateur intégré de Codex (`iab`) en arrière-plan (`visible: false`). Ne jamais consulter ni manipuler les fenêtres, onglets ou sessions du navigateur personnel de l’utilisateur, même si Trello y est déjà ouvert.
+- Réutiliser la session du compte dédié uniquement dans le navigateur intégré. Si une connexion manuelle est nécessaire, demander à l’utilisateur de la faire dans ce navigateur. Si celui-ci est indisponible, signaler le blocage sans basculer vers son navigateur personnel.
 - Open the user-specified Trello board or card. The Asgaria board is https://trello.com/b/9aejU5I2/asgaria.
 - Reuse the signed-in session for the dedicated Asgaria account, and verify the card exposes its comment editor before trying to publish. Public read access alone does not provide comment access.
 

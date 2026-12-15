@@ -18,7 +18,7 @@ async function influenceFixture() {
     INSERT INTO counties VALUES (1,1),(2,2);
     INSERT INTO baronies (id,county_id,seigneur_id,name) VALUES (1,1,1,'Valmont'),(2,2,2,'Hautbois'),(3,1,3,'Clairbois');
     UPDATE seigneuries_info SET baronnie_id=player_id;
-    UPDATE inventaire SET prestige=20,renommee=-2,rhum=100;
+    UPDATE inventaire SET pierre=100,prestige=20,renommee=-2,rhum=100;
     INSERT INTO player_duchy_influence VALUES (1,1,10),(1,2,10),(2,2,5);
     INSERT INTO barony_connections VALUES (1,2,2),(1,3,1);
     INSERT INTO maritime_zone_baronies VALUES (10,1),(10,2),(10,3),(11,2);

@@ -24,7 +24,8 @@ const { createTradeTransactionAtomically, createTradeLinkAtomically, countTradeL
 const { compareUpdatePositions, formatUpdateLabel, getLatestUnlockedUpdate, getNextUpdatePosition, getUnlockDateForUpdate, getUpdateKey, isUpdateUnlocked, normalizeUpdatePosition } = require('./src/updateCycle');
 const { validateUpdatePolicy, getUpdatePolicyBlocker } = require('./src/updatePolicy');
 const { calculateProjection } = require('./src/seigneurieProjection');
-const { tradeCapacity, buildingRequirements, tradeLinkLabels, tradeLinkCount, constructionPopulationLimit, constructionWorkers } = require('./src/gameRules');
+const EffectSources = require('./src/effectSources');
+const { constructionTags, constructionMaximum, tradeCapacity, buildingRequirements, tradeLinkLabels, tradeLinkCount, constructionPopulationLimit, constructionWorkers } = require('./src/gameRules');
 const { employmentAllowed } = require('./src/employmentPolicy');
 const { advanceSeigneurieUpdate } = require('./services/updateService');
 const { festivalSchema, organizeFestival } = require('./services/festivalService');
@@ -2083,7 +2084,7 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
         if (err) return handleError(res, err);
         const buildings = s.buildings ? JSON.parse(s.buildings) : {};
         const infrastructures = s.infrastructures ? JSON.parse(s.infrastructures) : {};
-        db.all('SELECT id, type, label, produces, production, workers_per_building, effects FROM building_properties', [], (err2, bprops) => {
+        db.all('SELECT id, player_type, type, label, produces, production, workers_per_building, effects FROM building_properties', [], (err2, bprops) => {
           if (err2) return handleError(res, err2);
           const props = bprops || [];
           const bpMap = Object.fromEntries(props.map(b => [String(b.id), b]));
@@ -2440,6 +2441,7 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
         const seig = { id: row.seigneur_id, name: row.seigneur_name, religion_id: row.religion_id, religion_name: row.religion_name, overlord_name: row.overlord_name };
         const s = {
           id: row.id,
+          type: row.type,
           baronnie_id: row.baronnie_id,
           seigneur_id: row.seigneur_id,
           population: row.population,
@@ -3236,6 +3238,20 @@ function checkTagRestrictions(db, buildings, infrastructures, tagConds, cb) {
   });
 }
 
+function loadConstructionLimits(db, player, callback) {
+  Promise.all([
+    allSql(db, 'SELECT * FROM building_properties'),
+    allSql(db, 'SELECT * FROM infrastructure_properties'),
+    effectiveProperties(db, player)
+  ]).then(([buildingProperties, infrastructureProperties, baronyProperties]) => {
+    const context = { buildingProperties, infrastructureProperties, baronyProperties };
+    const tags = constructionTags(player, buildingProperties, infrastructureProperties);
+    const sources = EffectSources.passiveSources(player, context);
+    const percent = EffectSources.total('barony_limit_bonus', sources).amount;
+    return { context, tags, percent };
+  }).then(result => callback(null, result), callback);
+}
+
 function canConstruct(db, srow, id, qty, cb){
   db.get('SELECT * FROM building_properties WHERE id=?', [id], (err, bprops) => {
     if (err) return cb(err);
@@ -3251,28 +3267,15 @@ function canConstruct(db, srow, id, qty, cb){
     }
     const absReq = safeParse(bprops.absolute_restrictions, []);
     const infraReq = safeParse(bprops.infra_restrictions, {});
-    const maxObj = safeParse(bprops.max, null);
     const effects = safeParse(bprops.effects, []);
     const costs = {};
     Object.entries(costObj).forEach(([res, val]) => {
       costs[res] = (parseInt(val, 10) || 0) * qty;
     });
-    getEffectiveProperties(db,srow, (err2, props) => {
+    loadConstructionLimits(db, srow, (err2, limits) => {
       if (err2) return cb(err2);
-      const barProps = props || {};
-      let max = Infinity;
-      let tagLimit = null;
-      if (bprops.max != null && bprops.max !== '') {
-        const parsed = parseInt(bprops.max, 10);
-        if (!isNaN(parsed) && parsed > 0) {
-          max = parsed;
-        } else if (barProps[bprops.max] != null) {
-          const dyn = parseInt(barProps[bprops.max], 10);
-          if (!isNaN(dyn) && dyn > 0) max = dyn;
-        } else if (maxObj && typeof maxObj === 'object' && maxObj.tag) {
-          tagLimit = maxObj;
-        }
-      }
+      const barProps = limits.context.baronyProperties;
+      const max = constructionMaximum(srow, bprops, limits.tags, barProps, limits.percent);
       if (Array.isArray(absReq)) {
         for (const prop of absReq) {
           if (!barProps[prop]) return cb(new Error('Restriction non satisfaite'));
@@ -3347,67 +3350,16 @@ function canConstruct(db, srow, id, qty, cb){
           for (const [res, val] of Object.entries(costs)) {
             if ((inv[res] || 0) < val) return cb(new Error('Ressources insuffisantes'));
           }
-          cb(null, { costs, built, active, buildings, infrastructures, effects });
-        });
-      };
-      const applyTagLimit = (next) => {
-        if (!tagLimit || !tagLimit.tag) return next();
-        const tagId = parseInt(tagLimit.tag || tagLimit.tag_id, 10);
-        const per = parseInt(tagLimit.per || tagLimit.value, 10) || 1;
-        db.all('SELECT id, effects FROM building_properties', [], (errB, bRows) => {
-          if (errB) return cb(errB);
-          const bTags = {};
-          (bRows || []).forEach(r => {
-            const effs = safeParse(r.effects, []);
-            const tagMap = {};
-            effs.forEach(ef => {
-              if (ef.type === 'tag' && ef.tag) {
-                tagMap[ef.tag] = (tagMap[ef.tag] || 0) + (parseInt(ef.amount, 10) || 1);
-              }
-            });
-            bTags[r.id] = tagMap;
-          });
-          db.all('SELECT id, effects FROM infrastructure_properties', [], (errI, iRows) => {
-            if (errI) return cb(errI);
-            const iTags = {};
-            (iRows || []).forEach(r => {
-              const effs = safeParse(r.effects, []);
-              const tagMap = {};
-              effs.forEach(ef => {
-                if (ef.type === 'tag' && ef.tag) {
-                  tagMap[ef.tag] = (tagMap[ef.tag] || 0) + (parseInt(ef.amount, 10) || 1);
-                }
-              });
-              iTags[r.id] = tagMap;
-            });
-            let count = 0;
-            for (const [bid, info] of Object.entries(buildings)) {
-              const tagMap = bTags[bid] || bTags[String(bid)] || {};
-              const amt = tagMap[tagId];
-              if (amt) {
-                count += (info.built || 0) * amt;
-              }
-            }
-            for (const [iid, entry] of Object.entries(infrastructures)) {
-              const tagMap = iTags[iid] || iTags[String(iid)] || {};
-              const amt = tagMap[tagId];
-              if (amt) {
-                const builtCount = typeof entry === 'object' ? (entry.built || 0) : entry;
-                count += builtCount * amt;
-              }
-            }
-            max = Math.min(max, count * per);
-            next();
-          });
+          cb(null, { ...limits.context, inventoryBefore: inv, costs, built, active, buildings, infrastructures, effects });
         });
       };
       if (Array.isArray(infraReq.tags) && infraReq.tags.length) {
         checkTagRestrictions(db, buildings, infrastructures, infraReq.tags, err3 => {
           if (err3) return cb(err3);
-          applyTagLimit(finalize);
+          finalize();
         });
       } else {
-        applyTagLimit(finalize);
+        finalize();
       }
       }
     });
@@ -3432,19 +3384,10 @@ function canConstructInfra(db, srow, id, qty, cb){
     const effects = safeParse(iprop.effects, []);
     const costs = {};
     Object.entries(costObj).forEach(([res, val]) => { costs[res] = (parseInt(val,10) || 0) * qty; });
-    getEffectiveProperties(db,srow, (err2, props) => {
-      if(err2) return cb(err2);
-      const barProps = props || {};
-      let max = Infinity;
-      if (iprop.max != null && iprop.max !== '') {
-        const parsed = parseInt(iprop.max, 10);
-        if (!isNaN(parsed) && parsed > 0) {
-          max = parsed;
-        } else if (barProps[iprop.max] != null) {
-          const dyn = parseInt(barProps[iprop.max], 10);
-          if (!isNaN(dyn) && dyn > 0) max = dyn;
-        }
-      }
+    loadConstructionLimits(db, srow, (err2, limits) => {
+      if (err2) return cb(err2);
+      const barProps = limits.context.baronyProperties;
+      const max = constructionMaximum(srow, iprop, limits.tags, barProps, limits.percent);
       for(const prop of absReq){
         if(!barProps[prop]) return cb(new Error('Restriction non satisfaite'));
       }
@@ -3484,7 +3427,7 @@ function canConstructInfra(db, srow, id, qty, cb){
           for(const [res, val] of Object.entries(costs)){
             if((inv[res] || 0) < val) return cb(new Error('Ressources insuffisantes'));
           }
-          cb(null, { costs, built, infrastructures, effects });
+          cb(null, { ...limits.context, inventoryBefore: inv, costs, built, infrastructures, effects });
         });
       };
       if (Array.isArray(restrictions.tags) && restrictions.tags.length) {
@@ -3526,6 +3469,7 @@ app.post('/api/building', async (req, res) => {
       }
       const info = await new Promise((resolve, reject) =>
         canConstruct(transactionDb, srow, bId, qty, (error, value) => error ? reject(error) : resolve(value)));
+      const { inventoryBefore, buildingProperties, infrastructureProperties, baronyProperties } = info;
       const buildings = info.buildings;
       const existing = buildings[bId] || {};
       const uses = {};
@@ -3542,14 +3486,7 @@ app.post('/api/building', async (req, res) => {
         ...existing, ...uses, ...(req.body.props || {}),
         built: info.built + qty, active: info.active + qty
       };
-      const [inventoryBefore, buildingProperties, infrastructureProperties, baronyProperties] = await Promise.all([
-        getSql(transactionDb, 'SELECT * FROM inventaire WHERE id=?', [srow.inventaire_id]),
-        new Promise((resolve, reject) => transactionDb.all('SELECT * FROM building_properties', [],
-          (error, rows) => error ? reject(error) : resolve(rows || []))),
-        new Promise((resolve, reject) => transactionDb.all('SELECT * FROM infrastructure_properties', [],
-          (error, rows) => error ? reject(error) : resolve(rows || []))),
-        effectiveProperties(transactionDb,srow)
-      ]);
+
       const inventoryAfterCosts = { ...inventoryBefore };
       for (const [resource, cost] of Object.entries(info.costs)) {
         inventoryAfterCosts[resource] = Number(inventoryAfterCosts[resource] || 0) - Number(cost);
@@ -3618,6 +3555,7 @@ app.post('/api/infrastructure', async (req, res) => {
       const info = await new Promise((resolve, reject) =>
         canConstructInfra(transactionDb, player, infrastructureId, quantity,
           (error, value) => error ? reject(error) : resolve(value)));
+      const { inventoryBefore, buildingProperties, infrastructureProperties, baronyProperties } = info;
       const existing = info.infrastructures[infrastructureId] || 0;
       const previous = typeof existing === 'object' ? existing : { built: Number(existing) || 0 };
       const uses = {};
@@ -3631,14 +3569,7 @@ app.post('/api/infrastructure', async (req, res) => {
           : remaining + perMonth * quantity;
       });
       info.infrastructures[infrastructureId] = { ...previous, ...uses, built: info.built + quantity };
-      const [inventoryBefore, buildingProperties, infrastructureProperties, baronyProperties] = await Promise.all([
-        getSql(transactionDb, 'SELECT * FROM inventaire WHERE id=?', [player.inventaire_id]),
-        new Promise((resolve, reject) => transactionDb.all('SELECT * FROM building_properties', [],
-          (error, rows) => error ? reject(error) : resolve(rows || []))),
-        new Promise((resolve, reject) => transactionDb.all('SELECT * FROM infrastructure_properties', [],
-          (error, rows) => error ? reject(error) : resolve(rows || []))),
-        effectiveProperties(transactionDb,player)
-      ]);
+
       if (!inventoryBefore) {
         const error = new Error('Inventaire introuvable.');
         error.status = 400;
@@ -4362,9 +4293,12 @@ app.delete('/api/trade_lines/:id', requireAdmin, (req, res) => {
 app.post('/api/users/me/trade_links/build', (req, res) => {
   if (!req.session.user) return res.status(401).json({ error: 'Non autorisé' });
   if (req.body.type !== undefined && !['land', 'naval'].includes(req.body.type)) return res.status(400).json({ error: 'Type de liaison invalide.' });
-  const targetId = parseInt(req.body.barony_id, 10);
+  const targetId = Number(req.body.barony_id);
   const routeType = req.body.type === 'naval' ? 'naval' : 'land';
-  if (!targetId) return res.status(400).json({ error: 'ID invalide' });
+  if (!Number.isSafeInteger(targetId) || targetId < 1) return res.status(400).json({ error: 'Baronnie de destination invalide.' });
+  if (req.body.path != null && (!Array.isArray(req.body.path) || req.body.path.some(id => !Number.isSafeInteger(id) || id < 1))) {
+    return res.status(400).json({ error: 'Le trajet doit contenir des identifiants entiers positifs.' });
+  }
   getSeigneurie(req, 'seigneuries.id as id, seigneuries.baronnie_id, seigneuries.inventaire_id', (err, srow) => {
     if (err) return handleError(res, err);
     if (!srow) return res.status(400).json({ error: 'Seigneurie introuvable' });

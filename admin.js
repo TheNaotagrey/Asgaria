@@ -116,7 +116,7 @@ const sortByName = (items) => items.slice().sort(compareByField('name'));
 const sortById = (items) => items.slice().sort((a, b) => (a?.id || 0) - (b?.id || 0));
 const maxOptions = [
   ...Array.from({length:10}, (_,i)=>({ id:String(i+1), name:String(i+1) })),
-  ...baronyPropIntFields.map(f=>({ id:f, name:baronyPropLabels[f] || f })),
+  ...baronyPropIntFields.map(f=>({ id:f, name:f === 'high_sea_boat_limit' ? 'Pêche en haute mer' : baronyPropLabels[f] || f })),
   { id:'tag', name:'Par tag' }
 ];
 const LOG_PAGE_SIZES = [10, 25, 50, 100];
@@ -914,6 +914,9 @@ function createCostEditor(val, resources = resourceSelect) {
     qtyInput.type = 'number';
     qtyInput.min = '0';
     qtyInput.value = qty;
+    const fitQuantity = () => qtyInput.style.setProperty('--digits', Math.max(7, qtyInput.value.length));
+    qtyInput.addEventListener('input', fitQuantity);
+    fitQuantity();
     const removeBtn = document.createElement('button');
     removeBtn.type = 'button';
     removeBtn.textContent = '-';
@@ -2019,7 +2022,10 @@ function renderTable(container, rows, opts){
         if(!isTag && String(o.id) === String(val)) op.selected = true;
         sel.appendChild(op);
       });
+      container.className = 'maximum-editor';
+      sel.setAttribute('aria-label', 'Type de maximum');
       const tagSel = document.createElement('select');
+      tagSel.setAttribute('aria-label', 'Étiquette du maximum');
       const tagBlank = document.createElement('option');
       tagBlank.value = '';
       tagSel.appendChild(tagBlank);
@@ -2126,6 +2132,10 @@ function renderTable(container, rows, opts){
     }
     const input = document.createElement('input');
     input.value = val ?? '';
+    if (field === 'workers_per_building') {
+      input.classList.add('construction-population-input');
+      input.setAttribute('aria-label', 'Population requise par bâtiment');
+    }
     return input;
   };
 
@@ -3645,7 +3655,7 @@ async function loadBatiments() {
       labels: {
         ...buildingPropLabels, ...infraPropLabels,
         max: 'Maximum (vide = illimité)', restrictions: 'Requis',
-        workers_per_building: role.id === 'eveque' ? 'Moines par exemplaire' : 'Travailleurs par exemplaire',
+        workers_per_building: 'Pop./bât.',
         rank_costs: 'Coûts par rang', location: 'Affectation possible', pirate_site: 'Lieu de construction',
         prerequisite_id: 'Infrastructure requise', per_infrastructure: 'Maximum par infrastructure',
         per_ship: 'Maximum par navire', production_costs: 'Intrants par production',

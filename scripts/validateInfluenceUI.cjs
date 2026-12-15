@@ -39,7 +39,7 @@ const output = path.resolve('output/influence-ui');
       if (req.path === '/messaging/recipients') return res.json({ recipients: [] });
       if (req.path === '/users/me/trade_links/build') return res.json(await createTradeLinkAtomically(f.dbPath, {
         actor: { id: 1, isAdminActive: admin }, playerId: admin ? req.body.seigneurie_id : undefined,
-        seigneurieId: 1, startId: 1, targetId: req.body.barony_id, type: req.body.type, storedPath: req.body.path
+        seigneurieId: 1, startId: 1, targetId: req.body.barony_id, type: req.body.type, storedPath: req.body.type === 'land' ? req.body.path.slice(1, -1) : req.body.path
       }));
       res.json([]);
     } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
@@ -52,7 +52,7 @@ const output = path.resolve('output/influence-ui');
     for (const mode of [false,true]) for (const width of [1440,390]) {
       admin = mode;
       await f.sql(async db => {
-        await runSql(db, 'UPDATE inventaire SET prestige=20,renommee=-2,rhum=100 WHERE id=1');
+        await runSql(db, 'UPDATE inventaire SET pierre=100,prestige=20,renommee=-2,rhum=100 WHERE id=1');
         await runSql(db, 'UPDATE player_duchy_influence SET amount=10 WHERE player_id=1');
         await runSql(db, 'DELETE FROM trade_lines'); await runSql(db, 'DELETE FROM trade_routes');
       });
@@ -132,8 +132,8 @@ const output = path.resolve('output/influence-ui');
       await page.locator('#tradeDestinationSelect').selectOption('2');
       await page.locator('#tradeDestinationContinue').click(); await page.waitForSelector('#tradeRouteDialog[open]');
       await page.waitForSelector('#tradeRouteHint .trade-cost-card');
-      assert.match(await page.locator('#tradeRouteHint').innerText(), /2 segments terrestres/);
-      assert.equal(await page.locator('#tradeRouteHint dl > div').nth(0).innerText(), 'Or\n6');
+      assert.match(await page.locator('#tradeRouteHint').innerText(), /1 baronnie hors départ/);
+      assert.equal(await page.locator('#tradeRouteHint dl > div').nth(0).innerText(), 'Pierres\n3');
       await page.locator('#tradeRouteMethod').selectOption('naval');
       assert.match(await page.locator('#tradeRouteHint').innerText(), /1 zone maritime/);
       assert.equal(await page.locator('#tradeRouteHint dl > div').nth(0).innerText(), 'Rhums\n5');
@@ -144,6 +144,14 @@ const output = path.resolve('output/influence-ui');
       await page.locator('#tradeRouteSave').click(); await page.waitForSelector('#tradeRouteDialog:not([open])', { state: 'attached' });
       assert.equal(await f.sql(async db => (await getSql(db, 'SELECT rhum FROM inventaire WHERE id=1')).rhum), 95);
       assert.equal(await f.sql(async db => (await getSql(db, 'SELECT amount FROM player_duchy_influence WHERE player_id=1 AND duchy_id=2')).amount), 9);
+      await page.locator('#newTradeRouteBtn').click();
+      await page.locator('#tradeDestinationSelect').selectOption('2');
+      await page.locator('#tradeDestinationContinue').click();
+      await page.waitForSelector('#tradeRouteHint .trade-cost-card');
+      await page.screenshot({ path: path.join(output, `${mode?'admin':'joueur'}-${width}-terre.png`) });
+      await page.locator('#tradeRouteSave').click();
+      await page.waitForSelector('#tradeRouteDialog:not([open])', { state: 'attached' });
+      assert.equal(await f.sql(async db => (await getSql(db, 'SELECT pierre FROM inventaire WHERE id=1')).pierre), 97);
       await page.close();
     }
     assert.deepEqual(errors, []);

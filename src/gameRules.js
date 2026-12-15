@@ -38,17 +38,56 @@
     return '';
   }
 
-  function instantProductionState(property, effects, index, entry, activeCount) {
+  function tradeLinkCost(type, pathLength) {
+    return type === 'naval' ? { resource: 'rhum', cost: pathLength * 5 }
+      : { resource: 'pierre', cost: (pathLength - 1) * 3 };
+  }
+
+  function baronyLimit(properties, key, percent) {
+    const base = Number(properties[key]);
+    if (!['field_limit', 'fishing_limit', 'high_sea_boat_limit'].includes(key)) return base;
+    return Math.floor(base * (100 + percent) / 100);
+  }
+
+  function constructionTags(player, buildings, infrastructures) {
+    const tags = {};
+    for (const [properties, entries] of [[buildings, parse(player.buildings, {})], [infrastructures, parse(player.infrastructures, {})]]) {
+      for (const property of properties) {
+        if ((property.player_type || 'seigneur') !== (player.type || 'seigneur')) continue;
+        const built = count(entries[property.id]);
+        if (!built) continue;
+        for (const effect of parse(property.effects, []) || []) {
+          if (effect.type === 'tag' && effect.tag) tags[effect.tag] = (tags[effect.tag] || 0) + built * (Number(effect.amount) || 1);
+        }
+      }
+    }
+    return tags;
+  }
+
+  function constructionMaximum(player, property, tags, barony, percent = 0) {
+    const numeric = Number(property.max);
+    if (numeric > 0) return numeric;
+    if (barony[property.max] != null) return baronyLimit(barony, property.max, percent);
+    const max = parse(property.max, null);
+    const caravan = property.label?.trim().toLowerCase() === 'caravane' && ['seigneur', 'eveque'].includes(player.type || 'seigneur');
+    if (!max?.tag) return caravan ? 5 : Infinity;
+    const bonus = (tags[max.tag] || 0) * (Number(max.per || max.value) || 1);
+    return caravan ? Math.min(35, 5 + bonus) : bonus;
+  }
+
+  function instantProductionState(property, effects, index, entry, activeCount, bonus = 0) {
     const effect = effects[index];
     const group = productionGroup(property, effect);
     const recipeLimit = Number(effect.uses_per_month) || 0;
     const monthlyLimit = recipeLimit * (effect.per_building === false ? 1 : activeCount);
     const rawRemaining = entry['effect_' + index + '_remaining'];
     if (!group) {
+      // Le compteur de base peut être négatif après consommation du bonus.
+      // Le recalcul conserve les utilisations déjà faites si le bonus change.
       const remaining = Number(rawRemaining) || 0;
       const builtLimit = recipeLimit * (effect.per_building === false ? 1 : entry.built);
       const spent = Math.max(0, builtLimit - remaining);
-      return { remaining: recipeLimit ? Math.max(0, monthlyLimit - spent) : null };
+      return { remaining: recipeLimit ? Math.max(0, monthlyLimit + bonus - spent) : null };
     }
     const recorded = Object.prototype.hasOwnProperty.call(entry.production_choices || {}, group)
       ? entry.production_choices[group] : null;
@@ -150,6 +189,6 @@
     return typeof value === 'string' && /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?$/.test(value)
       ? value.replace(' ', 'T') + 'Z' : value;
   }
-  return { constructionPopulationLimit, constructionWorkers, resetMonthlyUses, tradeCapacity, buildingRequirements, tradeLinkLabels, tradeLinkCount,
+  return { baronyLimit, constructionTags, constructionMaximum, tradeLinkCost, constructionPopulationLimit, constructionWorkers, resetMonthlyUses, tradeCapacity, buildingRequirements, tradeLinkLabels, tradeLinkCount,
     productionGroup, instantProductionState, lifetimeProductionState, utcTimestamp };
 });

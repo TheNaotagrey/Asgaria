@@ -40,8 +40,8 @@ async function resolvePlayer(db, actor, playerId) {
   if (!actor || !Number.isSafeInteger(Number(actor.id))) fail(401, 'unauthorized', 'Connectez-vous pour accéder à l’Hôtel des ventes.');
   if (playerId != null && !actor.isAdminActive) fail(403, 'forbidden_context', 'Seul un administrateur actif peut sélectionner un personnage.');
   const row = await getSql(db, `SELECT s.*, g.name AS seller_name, g.user_id AS owner_user_id
-    FROM seigneuries s JOIN seigneurs g ON g.id=s.seigneur_id JOIN users u ON u.id=g.user_id
-    WHERE ${playerId != null ? 's.id=?' : 'g.user_id=?'} ORDER BY s.id LIMIT 1`, [playerId != null ? positiveId(playerId) : Number(actor.id)]);
+    FROM seigneuries s JOIN seigneurs g ON g.id=s.seigneur_id LEFT JOIN users u ON u.id=g.user_id
+    WHERE ${playerId != null ? 's.id=?' : 'u.id=?'} ORDER BY s.id LIMIT 1`, [playerId != null ? positiveId(playerId) : Number(actor.id)]);
   if (!row) fail(404, 'player_not_found', 'Personnage ou propriétaire introuvable.');
   return row;
 }

@@ -591,6 +591,50 @@ main {
   overflow-x: auto;
 }
 .catalog-scroll > div > .admin-table { margin-bottom: 0; }
+.admin-page .admin-table th[data-key="max"] {
+  width: 14ch;
+  max-width: 16ch;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+.admin-page .admin-table .maximum-editor {
+  display: grid;
+  gap: 5px;
+  width: max-content;
+  min-width: 18ch;
+  white-space: normal;
+}
+.admin-page .admin-table .maximum-editor input[type="number"] {
+  justify-self: start;
+  min-width: 15ch;
+}
+.admin-page .admin-table .maximum-editor select {
+  width: 18ch;
+  min-width: 0;
+  max-width: 18ch;
+}
+.admin-page #tab-batiments th[data-key="workers_per_building"] {
+  width: 7ch;
+  white-space: nowrap;
+}
+.admin-page #tab-batiments .admin-table input.construction-population-input {
+  min-width: 8ch;
+  padding-inline-end: 4px;
+}
+.admin-page .admin-table .cost-row {
+  width: max-content;
+}
+.admin-page .admin-table .cost-row input[type="number"] {
+  min-width: calc(var(--digits, 7) * 1ch + 2.5em);
+  padding-inline-end: 4px;
+}
+.admin-page .admin-table .cost-row select,
+.gestion-page .cost-row select {
+  width: max-content;
+  min-width: 24ch;
+  max-width: 30ch;
+  flex: none;
+}
 .table-scrollbar {
   position: fixed;
   z-index: 4;
@@ -821,7 +865,7 @@ th.multi-col {
   flex: 1;
 }
 .admin-page .admin-table .effect-row {
-  width: 27ch;
+  width: 34ch;
   flex-wrap: wrap;
   white-space: normal;
 }
@@ -1808,7 +1852,13 @@ th.multi-col {
 .gestion-page #buildingsTable td:nth-child(4) { min-width: 14ch; max-width: 27ch; overflow-wrap: anywhere; }
 .gestion-page .admin-table input[type="number"] { min-width: 6em; }
 .gestion-page .admin-table .resource-input { min-width: 7em; }
-.gestion-page #commercialInfraTable .infra-built-input { min-width: 0; }
+.gestion-page #commercialInfraTable .infra-built-input { min-width: 6em; }
+.gestion-page .trade-controls { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.gestion-page .trade-controls p { margin: 0; flex: 1 1 18rem; }
+.gestion-page #tradeLimitsTable { width: 100%; }
+.gestion-page #tradeLimitsTable td:not(:first-child) { text-align: center; }
+.gestion-page #tab-commerce .trade-section { margin-top: 12px; }
+.gestion-page #tab-commerce .trade-routes table { margin: 0; }
 .gestion-page #baronyProps > .admin-table { max-width: 850px; }
 .gestion-page #baronyProps > .admin-table tr > :first-child { width: 45%; }
 .gestion-page .infra-built-input,
@@ -1826,9 +1876,9 @@ th.multi-col {
   .gestion-page #commercialAndTx {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
-      "infra-title history"
+      "infra-title infra-title"
       "infra       infra"
-      "limits-title limits-title"
+      "limits-title history"
       "limits       limits";
   }
 }

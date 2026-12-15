@@ -462,12 +462,23 @@ function renderRevoltPreview(risk) {
   const losses = risk.possibleLosses || {};
   const target = risk.target === 'granary' ? 'Un grenier' : risk.target === 'market' ? 'Le marché' : `${risk.buildings} infrastructure${risk.buildings > 1 ? 's' : ''} au hasard`;
   const stolen = Object.entries(losses.stolen || {});
+  const reduction = losses.theftModifiers || [];
+  const modifiers = reduction.filter(detail => detail.amount).map(detail => ({
+    label: detail.label,
+    value: `−${formatEffectNumber(detail.amount)} % du taux de base`
+  }));
+  if (reduction.reduce((sum, detail) => sum + detail.amount, 0) > 100) {
+    modifiers.push({ label: 'Réduction maximale', value: '100 %' });
+  }
+  const stolenPercent = losses.stolenPercent ?? risk.stolenPercent;
+  const stolenLabel = renderModifiedValue(`${formatEffectNumber(stolenPercent)} %`,
+    `${formatEffectNumber(risk.stolenPercent)} %`, modifiers);
   return `<section class="revolt-preview revolt-warning">
     <div class="revolt-metrics"><div><span>Risque de révolte</span><strong>${escapeHtml(risk.chance)}%</strong></div><div><span>IDH prévu</span><strong>${escapeHtml(risk.idh)}</strong></div></div>
     <p class="revolt-condition">Pertes possibles uniquement si la révolte éclate.</p>
     <h4>Pertes humaines</h4><ul class="revolt-casualties"><li><strong>${escapeHtml(losses.civilians || 0)}</strong> habitants</li><li><strong>${escapeHtml(losses.soldiers || 0)}</strong> hommes d’armes</li><li><strong>${escapeHtml(losses.slaves || 0)}</strong> esclaves</li></ul>
     <div class="revolt-destruction"><h4>Destruction</h4><p>${escapeHtml(target)}, si présent.</p><small>Seules les infrastructures destructibles sont concernées.</small></div>
-    <details class="revolt-stolen"><summary>Ressources volées : ${escapeHtml(losses.stolenPercent ?? risk.stolenPercent)}%${stolen.length ? ` · ${stolen.length} types` : ''}</summary>
+    <details class="revolt-stolen"><summary>Ressources volées : ${stolenLabel}${stolen.length ? ` · ${stolen.length} types` : ''}</summary>
       ${stolen.length ? `<table class="admin-table revolt-loss-table"><thead><tr><th>Ressource</th><th>Perte possible</th></tr></thead><tbody>${stolen.map(([key, value]) => `<tr><td>${escapeHtml(resourceLabels[key] || key)}</td><td>−${escapeHtml(value)}</td></tr>`).join('')}</tbody></table>` : '<p>Aucune ressource à voler dans les stocks prévus.</p>'}</details>
     <p class="revolt-condition">Ces pertes s’ajoutent aux variations ci-dessous. Une famine peut réduire l’IDH.</p></section>`;
 }
@@ -710,7 +721,7 @@ async function loadAndRender(seigneurieId) {
     const s = data.seigneurie;
     currentSeigneurieId = s ? s.id : currentSeigneurieId;
     document.dispatchEvent(new CustomEvent('gestion:player-context', {
-      detail: { seigneurieId: isAdmin ? currentSeigneurieId : null }
+      detail: { seigneurieId: isAdmin ? currentSeigneurieId : null, auctionUnlocked: !!data.unlockedPages?.hotel_des_ventes }
     }));
     const inv = data.inventaire || {};
     const barony = data.barony || {};
@@ -742,6 +753,10 @@ async function loadAndRender(seigneurieId) {
     const capacities = data.capacities || {};
     const buildingBonuses = data.buildingProductionBonus || {};
     const buildingBonusDetails = data.buildingProductionBonusDetails || {};
+    const passiveSources = EffectSources.passiveSources({ ...s, buildings, infrastructures }, {
+      buildingProperties: allBuildingProps, infrastructureProperties: allInfraProps, baronyProperties: data.playerEffectProperties || baronyProps
+    });
+    const limitEffects = EffectSources.total('barony_limit_bonus', passiveSources);
     const roleBuildings = allBuildingProps.filter(bp => PlayerTypes.isBuildingAvailable(bp, s.type));
     const roleInfrastructures = allInfraProps.filter(ip => PlayerTypes.isBuildingAvailable(ip, s.type));
     const buildingProps = roleBuildings.filter(bp => {
@@ -768,31 +783,7 @@ async function loadAndRender(seigneurieId) {
     const ipMap = Object.fromEntries(roleInfrastructures.map(b => [String(b.id), b]));
     infraPropsSelect = roleInfrastructures.map(i => ({ id: i.id, name: i.label || i.type }));
 
-    tagCounts = {};
-    Object.entries(buildings).forEach(([bid, info]) => {
-      const bp = bpMap[String(bid)];
-      if (!bp) return;
-      const effs = safeParse(bp.effects, []);
-      effs.forEach(ef => {
-        if (ef.type === 'tag' && ef.tag) {
-          const amt = parseInt(ef.amount, 10) || 1;
-          tagCounts[ef.tag] = (tagCounts[ef.tag] || 0) + (info.built || 0) * amt;
-        }
-      });
-    });
-    Object.entries(infrastructures).forEach(([iid, entry]) => {
-      const ip = ipMap[String(iid)];
-      if (!ip) return;
-      const builtCount = typeof entry === 'object' ? (entry.built || 0) : entry;
-      const effs = safeParse(ip.effects, []);
-      effs.forEach(ef => {
-        if (ef.type === 'tag' && ef.tag) {
-          const amt = parseInt(ef.amount, 10) || 1;
-          tagCounts[ef.tag] = (tagCounts[ef.tag] || 0) + builtCount * amt;
-        }
-      });
-    });
-
+    tagCounts = GameRules.constructionTags({ ...s, buildings, infrastructures }, roleBuildings, roleInfrastructures);
     const spellSuccess = data.spellSuccess || 75;
     const basicSpellDiscount = data.basicSpellDiscount || 0;
     const advancedSpellDiscount = data.advancedSpellDiscount || 0;
@@ -809,7 +800,7 @@ async function loadAndRender(seigneurieId) {
     const spellRangeDetails = data.spellRangeDetails || [];
     const spellMaxDetails = data.spellMaxDetails || [];
     const updateStatus = data.updateStatus || null;
-    gameState = { s, employment, employmentDetails, buildings, infrastructures, bpMap, ipMap, buildingBonuses, buildingBonusDetails, productionDetails, production: data.production || {}, spellSuccess, basicSpellDiscount, advancedSpellDiscount, spellRange, spellMax, spellsCast, landTxMax, navalTxMax, landTransactions, navalTransactions, spellSuccessDetails, basicSpellDiscountDetails, advancedSpellDiscountDetails, spellRangeDetails, spellMaxDetails, inv, capacities, isAdmin, baronyProps, updateStatus };
+    gameState = { s, tagCounts, passiveSources, limitEffects, employment, employmentDetails, buildings, infrastructures, bpMap, ipMap, buildingBonuses, buildingBonusDetails, productionDetails, production: data.production || {}, spellSuccess, basicSpellDiscount, advancedSpellDiscount, spellRange, spellMax, spellsCast, landTxMax, navalTxMax, landTransactions, navalTransactions, spellSuccessDetails, basicSpellDiscountDetails, advancedSpellDiscountDetails, spellRangeDetails, spellMaxDetails, inv, capacities, isAdmin, baronyProps, updateStatus };
 
     gameState.domiciliation = data.domiciliation;
     gameState.effectProperties = data.playerEffectProperties || baronyProps;
@@ -1114,30 +1105,9 @@ async function loadAndRender(seigneurieId) {
         const workersPer = GameRules.constructionWorkers(s, bp);
         const populationRatio = s.type === 'eveque' ? Number(bp.workers_per_building) || 0 : workersPer;
 
-        let maxVal = Infinity;
-        if (bp.max !== undefined && bp.max !== null && bp.max !== '') {
-          const parsed = parseInt(bp.max, 10);
-          if (!isNaN(parsed) && parsed > 0) {
-            maxVal = parsed;
-          } else if (baronyProps[bp.max] !== undefined) {
-            const dyn = parseInt(baronyProps[bp.max], 10);
-            if (!isNaN(dyn) && dyn > 0) maxVal = dyn;
-          }
-        }
-        try {
-          const obj = JSON.parse(bp.max || '');
-          if (obj && typeof obj === 'object' && obj.tag) {
-            const tagId = obj.tag || obj.tag_id;
-            const per = obj.per || obj.value || 1;
-            const count = tagCounts[tagId] || 0;
-            const computed = count * per;
-            if (!isNaN(computed)) {
-              maxVal = Math.min(maxVal, computed);
-            }
-          }
-        } catch {}
-        maxVal = Math.min(maxVal, GameRules.constructionPopulationLimit(s, bp));
-        const maxValDisplay = maxVal === Infinity ? '' : maxVal;
+        const populationLimit = GameRules.constructionPopulationLimit(s, bp);
+        const maxVal = Math.min(GameRules.constructionMaximum(s, bp, tagCounts, baronyProps, limitEffects.amount), populationLimit);
+        const maxValDisplay = renderConstructionMaximum(bp, baronyProps, maxVal, populationLimit, limitEffects);
 
         let costHtml = '';
         let hasResources = true;
@@ -1225,9 +1195,8 @@ async function loadAndRender(seigneurieId) {
         }
 
         let maxReached = false;
-        if (maxValDisplay !== '') {
-          const maxNum = parseInt(maxValDisplay, 10);
-          if (!isNaN(maxNum) && built >= maxNum) {
+        if (Number.isFinite(maxVal)) {
+          if (built >= maxVal) {
             maxReached = true;
           }
         }
@@ -1584,37 +1553,18 @@ function buildInfraTable(list, infraBuilt = {}, inv = {}, tableId, editable = fa
     const built = typeof entry === 'object' ? (entry.built || 0) : entry;
     const entryObj = typeof entry === 'object' ? entry : {};
 
-    let maxVal = Infinity;
-    if (ip.max !== undefined && ip.max !== null && ip.max !== '') {
-      const parsed = parseInt(ip.max, 10);
-      if (!isNaN(parsed)) {
-        maxVal = parsed;
-      } else if (baronyProps[ip.max] !== undefined) {
-        const dyn = parseInt(baronyProps[ip.max], 10);
-        if (!isNaN(dyn) && dyn > 0) maxVal = dyn;
-      }
-      try {
-        const obj = JSON.parse(ip.max);
-        if (obj && typeof obj === 'object' && obj.tag) {
-          const tagId = obj.tag || obj.tag_id;
-          const per = obj.per || obj.value || 1;
-          const count = tagCounts[tagId] || 0;
-          const computed = count * per;
-          if (!isNaN(computed)) {
-            maxVal = Math.min(maxVal, computed);
-          }
-        }
-      } catch {}
-    }
-    maxVal = Math.min(maxVal, GameRules.constructionPopulationLimit(s, ip));
-    const maxValDisplay = maxVal === Infinity ? '' : maxVal;
-    let maxReached = false;
-    if (maxValDisplay !== '') {
-      const maxNum = parseInt(maxValDisplay, 10);
-      if (!isNaN(maxNum) && built >= maxNum) maxReached = true;
-    }
+    const populationLimit = GameRules.constructionPopulationLimit(s, ip);
+    const limitEffects = gameState.limitEffects;
+    const maxVal = Math.min(GameRules.constructionMaximum(s, ip, gameState.tagCounts || {}, baronyProps, limitEffects?.amount), populationLimit);
+    const maxValDisplay = limitEffects?.amount ? renderConstructionMaximum(ip, baronyProps, maxVal, populationLimit, limitEffects)
+      : maxVal === Infinity ? '' : maxVal;
+    const maxReached = Number.isFinite(maxVal) && built >= maxVal;
 
-    const effectsHtml = (ip.description || '').replace(/\n/g, '<br>');
+    const definitions = safeParse(ip.effects, []);
+    const bonuses = Array.isArray(definitions) ? definitions.filter(effect =>
+      ['barony_limit_bonus', 'monthly_production_bonus', 'revolt_theft_reduction'].includes(effect.type)) : [];
+    const effectsHtml = ip.description ? ip.description.replace(/\n/g, '<br>')
+      : bonuses.map(effect => escapeHtml(formatEffectText(effect))).join('<br>');
 
     let costHtml = '';
     let hasRes = true;
@@ -1728,7 +1678,8 @@ function renderConstructionActions(property, entry, count, productionDetails) {
   effects.forEach((effect, index) => {
     const label = escapeHtml(resourceLabels[effect.resource] || effect.resource || '');
     if (effect.type === 'instant_production') {
-      const { remaining: monthly, blocked, usage } = GameRules.instantProductionState(property, effects, index, entry, count);
+      const { remaining: monthly, blocked, usage } = GameRules.instantProductionState(property, effects, index, entry, count,
+        EffectSources.monthlyBonus(gameState.passiveSources, effect.resource));
       const lifetime = GameRules.lifetimeProductionState(effect, index, entry);
       const remaining = lifetime.remaining == null ? monthly : Math.min(monthly ?? Infinity, lifetime.remaining);
       const lifetimeText = lifetime.maximum == null ? '' : `<br>${lifetime.produced} / ${lifetime.maximum} produits à vie`;
@@ -1949,6 +1900,9 @@ function formatRestriction(name, qty) {
 
 function formatEffectText(e) {
   if (!e || typeof e !== 'object') return '';
+  if (e.type === 'barony_limit_bonus') return `Champs et pêche : +${e.amount} % des limites initiales`;
+  if (e.type === 'revolt_theft_reduction') return `Vols en révolte : −${e.amount} %`;
+  if (e.type === 'monthly_production_bonus') return `${resourceLabels[e.resource] || e.resource} : +${e.amount} utilisations par mois`;
   if (e.type === 'domiciliation_bonus') return `Bonus domiciliation : +${e.amount} habitants par carte`;
   if (AuctionRules.effectLabels[e.type]) return `${AuctionRules.effectLabels[e.type]} : ${e.amount}${e.type.endsWith('_discount') ? ' points' : e.type === 'auction_duration_bonus' ? ' périodes' : ''}`;
   switch (e.type) {
@@ -2696,15 +2650,16 @@ function updateTradeRouteDialogHint(message = '') {
       disabled = true;
     } else {
       const path = [currentTradeBaronyId, ...buildTradeRoutePath(tradeRouteDialogData.landSelections), target.id];
-      const distance = computePathDistance(path, tradeAdjacency) || 0;
-      cost = distance * 3; resource = 'Or'; journey = `${distance} segment${distance > 1 ? 's' : ''} terrestre${distance > 1 ? 's' : ''}`;
+      const steps = path.length - 1;
+      cost = GameRules.tradeLinkCost('land', path.length).cost;
+      resource = 'Pierres'; journey = `${steps} baronnie${steps > 1 ? 's' : ''} hors départ`;
     }
   } else if (!isTradeLinePathComplete(currentTradeBaronyId, target.id, tradeRouteDialogData.seaSelections)) {
     text = text || 'Le chemin maritime doit partir d’une zone locale et finir sur une zone de destination.';
     disabled = true;
   } else {
     const zones = tradeRouteDialogData.seaSelections.length;
-    cost = zones * 5; resource = 'Rhums'; journey = `${zones} zone${zones > 1 ? 's' : ''} maritime${zones > 1 ? 's' : ''}`;
+    cost = GameRules.tradeLinkCost('naval', zones).cost; resource = 'Rhums'; journey = `${zones} zone${zones > 1 ? 's' : ''} maritime${zones > 1 ? 's' : ''}`;
   }
   if (cost !== null && !message) {
     const quote = tradeRouteDialogData.influenceQuote;
@@ -2738,13 +2693,15 @@ function ensureTradeRouteDialog() {
       const target = tradeRouteDialogData.target;
       if (!target) return;
       const selectedSeigneurieId = currentSeigneurieId;
-      const payload = { barony_id: target.id, type: tradeRouteDialogData.method, seigneurie_id: selectedSeigneurieId };
+      const payload = { barony_id: target.id, type: tradeRouteDialogData.method };
+      if (gameState.isAdmin) payload.seigneurie_id = selectedSeigneurieId;
       if (tradeRouteDialogData.method === 'land') {
         if (!isTradeRoutePathComplete(currentTradeBaronyId, target.id, tradeRouteDialogData.landSelections)) {
           updateTradeRouteDialogHint('Le chemin terrestre doit être complet.');
           return;
         }
-        payload.path = buildTradeRoutePath(tradeRouteDialogData.landSelections);
+        // Un trajet direct doit rester explicite, même si un détour est moins long en distance pondérée.
+        payload.path = [currentTradeBaronyId, ...tradeRouteDialogData.landSelections];
       } else {
         if (!isTradeLinePathComplete(currentTradeBaronyId, target.id, tradeRouteDialogData.seaSelections)) {
           updateTradeRouteDialogHint('Le chemin maritime doit être complet.');
@@ -3407,7 +3364,10 @@ function initGestionTooltips() {
   });
   document.addEventListener('click', event => {
     const trigger = event.target.closest('.tooltip');
-    if (trigger) show(trigger); else if (!popup.contains(event.target)) hide();
+    if (trigger) {
+      if (trigger.closest('summary')) event.preventDefault();
+      show(trigger);
+    } else if (!popup.contains(event.target)) hide();
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && active) {
@@ -3427,6 +3387,36 @@ function initGestionTooltips() {
   }, true);
   document.addEventListener('gestion:refresh', hide);
   window.addEventListener('resize', hide);
+}
+
+function formatEffectNumber(value) {
+  return Number(value).toLocaleString('fr-CA', { maximumFractionDigits: 3 });
+}
+
+function renderModifiedValue(value, base, modifiers) {
+  if (!modifiers.length) return escapeHtml(value);
+  const rows = [{ label: 'Base', value: base }, ...modifiers].map(({ label, value }) =>
+    `<tr><td>${escapeHtml(formatDetailLabel(label))}</td><td>${escapeHtml(value)}</td></tr>`).join('');
+  return `<span class="tooltip" tabindex="0"><strong>${escapeHtml(value)}</strong><table class="tooltip-table">${rows}</table></span>`;
+}
+
+function renderConstructionMaximum(property, barony, maximum, populationLimit, effects) {
+  if (!Number.isFinite(maximum)) return '';
+  const key = property.max;
+  if (!['field_limit', 'fishing_limit', 'high_sea_boat_limit'].includes(key) ||
+      barony[key] == null || maximum === Math.min(Number(barony[key]), populationLimit)) return maximum;
+  const base = GameRules.baronyLimit(barony, key, 0);
+  let percent = 0;
+  let previous = base;
+  const modifiers = effects.details.filter(detail => detail.amount).map(detail => {
+    percent += detail.amount;
+    const next = GameRules.baronyLimit(barony, key, percent);
+    const delta = next - previous;
+    previous = next;
+    return { label: detail.label, value: `+${formatEffectNumber(delta)} (+${formatEffectNumber(detail.amount)} % de la base)` };
+  });
+  if (maximum < previous) modifiers.push({ label: 'Limite de population', value: formatEffectNumber(populationLimit) });
+  return renderModifiedValue(formatEffectNumber(maximum), formatEffectNumber(base), modifiers);
 }
 
 function buildTooltipValue(val, details, suffix = '') {

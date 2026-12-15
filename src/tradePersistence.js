@@ -6,7 +6,7 @@ const { allSql } = require('./sqliteTransaction');
 const { inventaireFields } = require('../transactions');
 const { calculateProjection } = require('./seigneurieProjection');
 const { normalizeUpdatePosition, compareUpdatePositions } = require('./updateCycle');
-const { tradeCapacity } = require('./gameRules');
+const { tradeCapacity, tradeLinkCost } = require('./gameRules');
 const { recordTradeMessage } = require('../services/tradeMessagingService');
 const { resolvePlayer, linkInfluenceQuote, debitInfluence } = require('../services/influenceService');
 
@@ -190,11 +190,10 @@ async function createTradeLinkAtomically(databasePath, link) {
       distance += Number(edge.distance) > 0 ? Number(edge.distance) : 1;
     }
     const influence = await linkInfluenceQuote(database, player, targetId);
-    const resource = type === 'naval' ? 'rhum' : 'or_';
-    const cost = type === 'naval' ? path.length * 5 : distance * 3;
+    const { resource, cost } = tradeLinkCost(type, path.length);
     if (!Number.isSafeInteger(cost) || cost < 1) throw clientError('Coût de liaison invalide.');
     const debit = await runSql(database, `UPDATE inventaire SET ${resource}=${resource}-? WHERE id=? AND ${resource}>=?`, [cost, player.inventaire_id, cost]);
-    if (debit.changes !== 1) throw clientError(`Ressources insuffisantes : ${type === 'naval' ? 'rhum' : 'or'}.`);
+    if (debit.changes !== 1) throw clientError(`Ressources insuffisantes : ${resource}.`);
     for (const item of influence) await debitInfluence(database, player.id, item, item.amount, 'Création de liaison commerciale');
     await runSql(database, 'INSERT INTO transactions (seigneurie_id, resource, amount) VALUES (?,?,?)', [seigneurieId, resource, -cost]);
     const created = await runSql(database, `INSERT INTO ${table} (barony_id_1, barony_id_2, path) VALUES (?,?,?)`,

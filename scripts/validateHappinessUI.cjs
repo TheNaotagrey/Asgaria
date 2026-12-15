@@ -11,13 +11,15 @@ const app = express(); app.use(express.json());
 let state, admin = false, lastPayload, failFestival = false;
 let releaseTax, lastTaxPayload, rejectTax = false;
 let infraDefinition, lastInfraPayload;
+const place = { id: 4, label: 'Place d’exécution', type: 'civil',
+  effects: '[{"type":"revolt_theft_reduction","amount":25}]' };
 function reset(protectedPlayer = false) {
   state = { seigneurie: { id: 1, type: 'seigneur', seigneur_id: 1, population: 300, tax_rate: 8, beginner_protection: protectedPlayer ? 1 : 0 },
     seigneur: { name: 'Aëlor', player_name: 'Propriétaire elfe', religion_id: 1 }, barony: { id: 1, name: 'Lunepierre', religion_pop_id: 1 },
     inventaire: { or_: 100, vivres: 5000, rhum: 20, fourrure: 2, huile: 2, epices: 2,
       pierre: 300, fer: 150, lingot_or: 15, antidote: 9, armureries: 40, grague: 25,
       ivoire: 15, soie: 15, teinture: 15, sel: 15, perle: 15, encens: 15, vin: 15, pierre_precieuse: 15 },
-    buildings: {}, infrastructures: {}, employment: { employed: 0, slaves: 0 }, production: { or_: 24, vivres: -4500 }, capacities: { vivres: 5000 },
+    buildings: {}, infrastructures: { 4: { built: 1 } }, employment: { employed: 0, slaves: 0 }, production: { or_: 24, vivres: -4500 }, capacities: { vivres: 5000 },
     idh: 2, idhDetails: [{ label: 'Base', amount: 5 }, { label: 'Taxes', amount: -3 }],
     updateStatus: { current: { year: 1026, number: 1 }, next: { year: 1026, number: 2 }, canAdvance: true, blockers: [] } };
   preview();
@@ -25,7 +27,7 @@ function reset(protectedPlayer = false) {
 function preview() {
   const risk = revoltRisk(state.idh, state.seigneurie);
   state.revoltPreview = { ...risk, festivalBonus: state.festival?.bonus || 0,
-    possibleLosses: revoltLosses(risk, state.seigneurie.population, state.inventaire, {}, []) };
+    possibleLosses: revoltLosses(risk, state.seigneurie.population, state.inventaire, state.infrastructures, [place]) };
 }
 const report = { id: 7, current_update_label: 'Mars 1026', before: { population: 300, inventory: { or_: 100 } },
   after: { population: 282, inventory: { or_: 60 } }, delta: { population: -18, inventory: { or_: -40 } },
@@ -46,7 +48,7 @@ app.use('/api', (req, res) => {
   if (req.path === '/me') return res.json({ id: 99, first_name: 'Administrateur', is_admin: admin, act_as_admin: admin });
   if (req.path === '/test_mode') return res.json({ enabled: false });
   if (req.path === '/admin/update_policy') return res.json({ blocked: false, limitEnabled: false, limit: { year: 1026, number: 1 } });
-  if (req.path === '/infrastructure_properties') return res.json(infraDefinition ? [infraDefinition] : []);
+  if (req.path === '/infrastructure_properties') return res.json(infraDefinition ? [infraDefinition] : [place]);
   if (req.path === '/infrastructure_properties/3' && req.method === 'PUT') {
     lastInfraPayload = req.body;
     Object.assign(infraDefinition, req.body);
@@ -84,7 +86,7 @@ app.use(express.static(root));
     fs.mkdirSync(output, { recursive: true });
     for (const mode of [false, true]) for (const width of [1440, 390]) {
       admin = mode; reset(); failFestival = false;
-      const page = await browser.newPage({ viewport: { width, height: 1000 } });
+      const page = await browser.newPage({ viewport: { width, height: 1000 }, hasTouch: width === 390 });
       page.on('pageerror', error => errors.push(error.message));
       await page.route('https://**', route => route.abort());
       await page.addInitScript(() => localStorage.setItem('gestionActiveTab', 'sommaire'));
@@ -101,7 +103,7 @@ app.use(express.static(root));
         assert.equal(await page.locator('#advanceUpdateBtn').isDisabled(), true);
         while (!releaseTax) await new Promise(resolve => setTimeout(resolve, 10));
         releaseTax();
-        await page.waitForFunction(() => !document.querySelector('#taxRate').disabled && !document.querySelector('#playerUpdatePanel [role="status"]'));
+        await page.waitForFunction(() => document.querySelector('#taxRate')?.disabled === false && !document.querySelector('#playerUpdatePanel [role="status"]'));
         assert.equal(lastTaxPayload.seigneurie_id, 1);
         assert.equal(await page.locator('.update-preview').evaluate(el => el.open), true);
       }
@@ -110,11 +112,20 @@ app.use(express.static(root));
       assert.match(await page.locator('.update-panel-card > .revolt-preview').innerText(), /75%/);
       while (!releaseTax) await new Promise(resolve => setTimeout(resolve, 10));
       page.once('dialog', dialog => dialog.accept()); releaseTax();
-      await page.waitForFunction(() => document.querySelector('#taxRate').value === '8' && !document.querySelector('#taxRate').disabled);
+      await page.waitForFunction(() => document.querySelector('#taxRate')?.value === '8' && document.querySelector('#taxRate')?.disabled === false);
       rejectTax = false;
       assert.equal(await page.locator('.revolt-stolen').evaluate(el => el.open), false);
       await page.locator('.update-preview-content').evaluate(el => el.scrollTop = 0);
       const prefix = `${mode ? 'admin' : 'joueur'}-${width}`;
+      const theft = page.locator('.revolt-stolen summary .tooltip');
+      assert.match(await theft.locator('strong').innerText(), /30\s*%/);
+      if (width === 390) await theft.tap(); else await theft.hover();
+      const theftPopup = page.locator('.gestion-tooltip:not([hidden])');
+      assert.match(await theftPopup.innerText(), /Base\s+40\s*%/);
+      assert.match(await theftPopup.innerText(), /Place d’exécution\s+−25\s*% du taux de base/);
+      await page.screenshot({ path: path.join(output, `${prefix}-vol-modificateurs.png`) });
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.revolt-stolen').evaluate(el => el.open), false);
       await page.screenshot({ path: path.join(output, `${prefix}-risque.png`), fullPage: true });
       await page.locator('.revolt-stolen summary').click();
       assert.equal(await page.locator('.revolt-loss-table tbody tr').count(), 20);
@@ -159,7 +170,7 @@ app.use(express.static(root));
     }
     admin = true;
     for (const width of [1440, 390]) {
-      infraDefinition = { id: 3, label: 'Grenier', type: 'civil', effects: '[]', costs: '{}', revolt_destructible: 1 };
+      infraDefinition = { id: 3, player_type: 'seigneur', label: 'Grenier', type: 'civil', effects: '[]', costs: '{}', revolt_destructible: 1 };
       const page = await browser.newPage({ viewport: { width, height: 1000 } });
       page.on('pageerror', error => errors.push(error.message));
       await page.route('https://**', route => route.abort());
@@ -171,6 +182,21 @@ app.use(express.static(root));
       const addCheckbox = page.locator('#tableInfraProps tbody tr').last().locator('td').nth(column).locator('input[type="checkbox"]');
       assert.equal(await checkbox().isChecked(), true);
       assert.equal(await addCheckbox.isChecked(), true);
+      const bonuses = [
+        { type: 'barony_limit_bonus', amount: 100 },
+        { type: 'revolt_theft_reduction', amount: 25 },
+        { type: 'monthly_production_bonus', resource: 'chevaux', amount: 5 }
+      ];
+      const editor = page.locator('#tableInfraProps tbody tr').first().locator('.effect-editor');
+      for (const [index, effect] of bonuses.entries()) {
+        if (index) await editor.locator(':scope > button').click();
+        const row = editor.locator('.effect-row').nth(index);
+        await row.locator('[data-role="type"]').selectOption(effect.type);
+        if (effect.resource) await row.locator('[data-role="target"]').selectOption(effect.resource);
+        await row.locator('[data-role="qty"]').fill(String(effect.amount));
+      }
+      await editor.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(output, `admin-${width}-effets.png`) });
       for (const checked of [false, true]) {
         await checkbox().setChecked(checked);
         lastInfraPayload = null;
@@ -180,6 +206,7 @@ app.use(express.static(root));
         await previousRow.dispose();
         await page.waitForFunction(value => document.querySelector('#tableInfraProps tbody tr td:nth-child(' + (value.column + 1) + ') input[type="checkbox"]').checked === value.checked && document.querySelector('#saveIndicator').style.display === 'block', { column, checked });
         assert.equal(lastInfraPayload.revolt_destructible, checked ? 1 : 0);
+        assert.deepEqual(JSON.parse(lastInfraPayload.effects), bonuses);
       }
       await checkbox().scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(output, `admin-${width}-destructible.png`), fullPage: true });

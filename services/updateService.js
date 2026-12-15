@@ -167,7 +167,7 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
       buildingProperties, infrastructureProperties, lord: lord || {}, barony, baronyProperties, festivalBonus, famineDeaths });
     const risk = revoltRisk(happiness.idh, row);
     const infrastructures = safeParse(row.infrastructures, {});
-    const revolt = resolveRevolt({ risk, population, inventory: state, infrastructures, properties: infrastructureProperties, random });
+    const revolt = resolveRevolt({ risk, population, inventory: state, infrastructures, properties: infrastructureProperties, player: row, buildingProperties, baronyProperties, random });
     if (festival) events.push({ type: 'festival', title: 'Fête populaire', details: `Bonus de +${festivalBonus} IDH utilisé pour cette mise à jour, puis expiré.`, bonus: festivalBonus, resources: safeParse(festival.resources_json, {}) });
     if (revolt.occurred) {
       population = Math.max(0, population - revolt.losses.civilians - revolt.losses.soldiers);

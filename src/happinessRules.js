@@ -1,7 +1,7 @@
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory();
-  else root.HappinessRules = factory();
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./effectSources'));
+  else root.HappinessRules = factory(root.EffectSources);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (EffectSources) {
   const festivalValues = { vivres: 1, rhum: 35, or_: 100, fourrure: 1250, huile: 1250, epices: 1250 };
   const stolenResources = ['or_', 'pierre', 'fer', 'lingot_or', 'antidote', 'armureries', 'rhum', 'grague', 'vivres',
     'fourrure', 'ivoire', 'soie', 'huile', 'teinture', 'epices', 'sel', 'perle', 'encens', 'vin', 'pierre_precieuse'];
@@ -70,23 +70,25 @@
       return true;
     });
   }
-  function revoltLosses(risk, population, inventory, infrastructures, properties) {
+  function revoltLosses(risk, population, inventory, infrastructures, properties, context = {}) {
     const soldiers = number(inventory.hommes_darmes);
     const civilian = Math.max(0, number(population) - soldiers - number(inventory.miliciens));
-    const treasury = properties.some(p => {
-      const entry = object(infrastructures)[p.id];
-      return normalized(p.label) === 'tresorerie' && number(typeof entry === 'object' && entry ? entry.built : entry);
+    const sources = EffectSources.passiveSources({ ...context.player, infrastructures }, {
+      ...context, infrastructureProperties: properties
     });
-    const percent = (risk.stolenPercent || 0) * (treasury ? 0.75 : 1);
+    const reduction = EffectSources.total('revolt_theft_reduction', sources);
+    const base = risk.stolenPercent || 0;
+    const percent = base * Math.max(0, 100 - reduction.amount) / 100;
     const stolen = Object.fromEntries(stolenResources.map(key => [key, Math.round(number(inventory[key]) * percent / 100)]).filter(([, value]) => value));
     return { civilians: Math.round(civilian * number(risk.rebelPercent) / 100),
       slaves: Math.round(number(inventory.esclaves) * number(risk.rebelPercent) / 100),
-      soldiers: Math.round(soldiers * number(risk.soldierPercent) / 100), stolen, stolenPercent: percent };
+      soldiers: Math.round(soldiers * number(risk.soldierPercent) / 100), stolen, stolenPercent: percent,
+      ...(percent !== base ? { theftModifiers: reduction.details } : {}) };
   }
-  function resolveRevolt({ risk, population, inventory, infrastructures, properties, random = Math.random }) {
+  function resolveRevolt({ risk, population, inventory, infrastructures, properties, random = Math.random, ...context }) {
     const roll = risk.chance ? Math.floor(random() * 100) + 1 : null;
     if (!risk.chance || roll > risk.chance) return { ...risk, occurred: false, roll, destroyed: [] };
-    const losses = revoltLosses(risk, population, inventory, infrastructures, properties);
+    const losses = revoltLosses(risk, population, inventory, infrastructures, properties, context);
     const destroyed = [];
     for (let i = 0; i < risk.buildings; i++) {
       const eligible = candidates(infrastructures, properties, risk);
@@ -128,7 +130,7 @@
       infrastructureProperties, lord, barony, baronyProperties, festivalBonus, famineDeaths: deaths });
     const risk = revoltRisk(happiness.idh, player);
     return { ...happiness, ...risk, festivalBonus, famineDeaths: deaths,
-      possibleLosses: revoltLosses(risk, population, state, infrastructures, infrastructureProperties) };
+      possibleLosses: revoltLosses(risk, population, state, infrastructures ?? player.infrastructures, infrastructureProperties, { player: { ...player, buildings: buildings ?? player.buildings }, buildingProperties, baronyProperties }) };
   }
   return { festivalValues, festivalQuote, calculateIDH, revoltRisk, revoltLosses, resolveRevolt, updateHappinessPreview };
 });

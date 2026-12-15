@@ -191,8 +191,11 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/auction-hou
         while (!held) await new Promise(resolve => setTimeout(resolve, 10));
         const release = held; hold = false;
         await page.locator('[data-tab="sommaire"]').click();
+        await f.sql(db => runSql(db, 'UPDATE seigneurs SET user_id=NULL WHERE id=3'));
         await page.locator('#adminSeigneurieSelect select').selectOption('3');
         await page.waitForFunction(() => document.querySelector('#auctionOfferCount')?.textContent === '0/6');
+        assert.ok(await page.locator('[data-tab="hotel_des_ventes"]').isVisible());
+        await f.sql(db => runSql(db, 'UPDATE seigneurs SET user_id=3 WHERE id=3'));
         release();
         await page.waitForTimeout(100);
         assert.ok(!(await page.locator('#auctionHouse').innerText()).includes('Retirée'));

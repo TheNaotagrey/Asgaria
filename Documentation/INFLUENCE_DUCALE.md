@@ -27,9 +27,9 @@ La lecture présente tous les duchés, avec zéro pour les stocks absents. L’�
 
 ## Liaisons commerciales
 
-`POST /api/users/me/trade_links/build` conserve ses paramètres et renvoie désormais `{ id, cost, resource, influence, distance, zones?, type, path }`. `cost` est exprimé dans `resource` (`or_` ou `rhum`) ; `influence` décrit les duchés et quantités débitées.
+`POST /api/users/me/trade_links/build` conserve ses paramètres et renvoie désormais `{ id, cost, resource, influence, distance, zones?, type, path }`. `cost` est exprimé dans `resource` (`pierre` ou `rhum`) ; `influence` décrit les duchés et quantités débitées.
 
-- Terre : calcul existant de distance pondérée × 3 or, plus 1 influence du duché de jure d’origine et 1 de destination.
+- Terre : 3 pierres par baronnie parcourue, départ exclu et destination incluse, indépendamment de la distance pondérée, plus 1 influence du duché de jure d’origine et 1 de destination.
 - Mer : **nombre de zones du chemin × 5 rhums**, plus les mêmes influences. Une zone unique coûte 5 rhums, même si la distance en arêtes est zéro. Les pondérations restent utilisées pour la distance et la recherche de trajet, pas pour le coût maritime.
 - Même duché de jure aux deux extrémités : 2 influences de ce duché.
 

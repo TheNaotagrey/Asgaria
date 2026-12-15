@@ -288,3 +288,15 @@ test('achat contre avancement expirant : aucun double transfert du lot', async (
     });
   } finally { f.cleanup(); }
 });
+
+test('Marché : le PNJ choisi en administration peut utiliser le HV sans compte associé', async () => {
+  const f = await fixture();
+  try {
+    await f.sql(db => runSql(db, 'UPDATE seigneurs SET user_id=NULL WHERE id=2'));
+    const read = isAdminActive => readAuction({ dbPath: f.dbPath, actor: { id: 1, isAdminActive }, playerId: 2 });
+    await assert.rejects(read(false), /administrateur/);
+    assert.equal((await read(true)).rules.unlocked, true);
+    await f.sql(db => runSql(db, "UPDATE players SET infrastructures='{}' WHERE id=2"));
+    assert.equal((await read(true)).rules.unlocked, false);
+  } finally { f.cleanup(); }
+});

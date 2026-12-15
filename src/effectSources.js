@@ -33,5 +33,15 @@
     }
     return { amount, details };
   }
-  return { contextualTypes, constructionSources, total };
+  function passiveSources(player, { buildingProperties, infrastructureProperties, baronyProperties }) {
+    const sources = constructionSources(player, buildingProperties, infrastructureProperties);
+    sources.push({ label: 'Baronnie', count: 1, effects: baronyProperties?.effects || [] });
+    return sources;
+  }
+  function monthlyBonus(sources, resource) {
+    return total('monthly_production_bonus', sources.map(source => ({
+      ...source, effects: parse(source.effects, []).filter(effect => effect.resource === resource)
+    }))).amount;
+  }
+  return { contextualTypes, constructionSources, passiveSources, monthlyBonus, total };
 });

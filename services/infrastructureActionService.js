@@ -1,3 +1,4 @@
+const EffectSources = require('../src/effectSources');
 const { effectiveProperties } = require('./playerEffectService');
 const { instantProductionState, lifetimeProductionState } = require('../src/gameRules');
 const { isBuildingAvailable } = require('../src/playerTypes');
@@ -192,7 +193,9 @@ async function useInfrastructureProduction({ dbPath, actor, playerId, infrastruc
       ? 0 : Number(effect.uses_per_month);
     if (!Number.isSafeInteger(usesPerMonth) || usesPerMonth < 0) throw actionError('Limite d’utilisations de l’effet invalide.');
     const key = `effect_${index}_remaining`;
-    const recipe = instantProductionState(property, effects, index, entry, count);
+    const { inventory, ...props } = await loadContext(database, player);
+    const bonus = EffectSources.monthlyBonus(EffectSources.passiveSources(player, props), effect.resource);
+    const recipe = instantProductionState(property, effects, index, entry, count, bonus);
     if (recipe.blocked) throw actionError(recipe.usage
       ? 'Aucun exemplaire disponible pour cette recette durant cette période.'
       : 'Une autre recette de ce groupe a déjà été utilisée durant cette période.');
@@ -216,7 +219,6 @@ async function useInfrastructureProduction({ dbPath, actor, playerId, infrastruc
       if (!Number.isSafeInteger(perUse) || perUse < 0 || !Number.isSafeInteger(total)) throw actionError(`Coût invalide pour ${resource}.`);
       costs[resource] = total;
     }
-    const { inventory, ...props } = await loadContext(database, player);
     for (const [resource, cost] of Object.entries(costs)) {
       if (numberOrZero(inventory[resource]) < cost) throw actionError(`Ressources insuffisantes : ${resource}.`);
     }

@@ -305,6 +305,7 @@
 
         function populateFields(){
           const definition = EffectCatalog.byId[typeSel.value];
+          qty.max = definition?.max ?? '';
           qty.min = definition?.min == null ? '' : String(definition.min);
           qty.step = definition?.integer === false ? 'any' : '1';
           qty.setAttribute('aria-label', 'Valeur de l’effet');

@@ -9,6 +9,9 @@
     ['production', 'Production ressource', 'resource', { contexts: [...passiveContexts, 'spell'] }],
     ['building_production', 'Prod. bâtiment', 'building'],
     ['infra_production', 'Mult. infrastructure', 'infrastructure', { min: 0 }],
+    ['revolt_theft_reduction', 'Réduction des vols en révolte (%)', 'amount', { min: 0, max: 100 }],
+    ['barony_limit_bonus', 'Champs et pêche (% de la base)', 'amount', { min: 0 }],
+    ['monthly_production_bonus', 'Utilisations mensuelles supplémentaires', 'resource', { min: 1 }],
     ['idh', 'IDH', 'amount'],
     ['domiciliation_bonus', 'Bonus domiciliation', 'amount', { min: 0 }],
     ['instant_production', 'Prod. instantanée', 'recipe', { contexts: ['building', 'infrastructure'] }],
@@ -57,6 +60,7 @@
       const field = definition.field;
       if (['amount', 'resource', 'building', 'infrastructure', 'tag', 'recipe', 'workers'].includes(field)) {
         result.amount = numeric(effect.amount, definition.name, definition.min, definition.integer);
+        if (result.amount > definition.max) throw new Error(`Valeur maximale de « ${definition.name} » : ${definition.max}.`);
       }
       if (['resource', 'recipe', 'workers', 'variable'].includes(field)) result.resource = resource(effect.resource);
       if (['building', 'infrastructure', 'tag'].includes(field)) {

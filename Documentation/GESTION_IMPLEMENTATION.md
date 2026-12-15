@@ -39,7 +39,7 @@ La formule suit `L’Anus de la Loutre!CG83,CG85:CG88` du classeur : somme pond�
 
 À la progression, production/consommation/famine précèdent le calcul d’IDH et le tirage de révolte ; la réception commerciale intervient ensuite. L’IDH prend les effets d’infrastructure/baronnie, taxes, population, religion, esclaves, fête et famine de cette progression. Le serveur utilise le même calcul pour `GET /api/my_seigneurie` et la prévision après famine. L’ensemble des futurs modificateurs politiques/culturels reste hors de ce changement.
 
-Les révoltes concernent les seigneurs : IDH 4/3/2/1/0 ou moins donne 15/30/45/60/75% de risque. **La protection débutante persistante annule tout risque et tout tirage**, même avec un IDH bas. Les morts civils sont arrondis sur la population hors hommes d’armes et miliciens si ceux-ci sont modélisés ; les morts soldats sont retranchés aussi de la population. Les esclaves sont comptés séparément. Les pourcentages de la feuille sont 2/4/6/8/10% civils/esclaves et 1/2/3/4/5% soldats ; vols 10/20/40/60/80% sur biens et ressources de luxe, avec réduction de 25% si une trésorerie existe. Les spécialistes, unités, points magiques, prestige et renommée ne sont pas volés.
+Les révoltes concernent les seigneurs : IDH 4/3/2/1/0 ou moins donne 15/30/45/60/75% de risque. **La protection débutante persistante annule tout risque et tout tirage**, même avec un IDH bas. Les morts civils sont arrondis sur la population hors hommes d’armes et miliciens si ceux-ci sont modélisés ; les morts soldats sont retranchés aussi de la population. Les esclaves sont comptés séparément. Les pourcentages de la feuille sont 2/4/6/8/10% civils/esclaves et 1/2/3/4/5% soldats ; vols 10/20/40/60/80% sur biens et ressources de luxe, avec réduction cumulée par les effets `revolt_theft_reduction` (25 % pour la Place d’exécution publique, plafond total de 100 %). Les spécialistes, unités, points magiques, prestige et renommée ne sont pas volés.
 
 Destruction : un grenier au premier niveau, le marché au second, puis 1/2/3 infrastructures tirées parmi les copies présentes, sans remplacement. `infrastructure_properties.revolt_destructible` (booléen, défaut 1, migration des définitions existantes incluse) détermine l’éligibilité, y compris pour un grenier ou marché ciblé. La colonne « Destructible par révolte » de l’administration permet de protéger toute infrastructure en la décochant ; il n’y a plus d’exclusions par nom ou catégorie. Une cible absente ou protégée n’est pas remplacée par une autre. Le serveur valide ce booléen et conserve sa valeur lors d’une modification qui ne le fournit pas. Les capacités sont recalculées après destruction avant réception. Les pertes, le tirage, l’IDH utilisé et l’expiration du bonus apparaissent dans les événements et `delta.happiness`/`delta.revolt` du relevé. Une erreur de relevé annule les pertes et la consommation du bonus.
 
@@ -292,3 +292,18 @@ La production utilise sa propre base désignée par `DATABASE_PATH` dans cPanel.
 Pour les serveurs qui suivent encore `asgaria.db`, le workflow récupère la révision distante et vérifie qu’elle ne contient plus ce fichier. Il retire ensuite uniquement son suivi Git côté serveur avec `git rm --cached`, ce qui conserve le fichier sur disque, puis applique la révision en avance directe. Une version qui réintroduit la base dans Git est refusée. Toute autre modification serveur qui bloque la fusion fait échouer le déploiement. Aucun remplacement forcé de fichiers n’est exécuté.
 
 La correction du workflow doit être poussée sur `live` pour que le prochain déploiement utilise cette transition. Relancer une ancienne exécution réutilise son ancienne version du workflow.
+
+## Effets de construction et commerce
+
+Dans Administration → Bâtiments, choisir les effets suivants sur les fiches correspondantes. Ces réglages sont configurables et ne sont pas imposés au démarrage.
+
+| Fiche | Effet | Valeur par exemplaire |
+| --- | --- | --- |
+| Place d’exécution publique | Réduction des vols en révolte (%) | 25 |
+| Bourg | Champs et pêche (% de la base) | 100 |
+| Haras | Utilisations mensuelles supplémentaires | Chevaux, 5 |
+| Marché | Débloque page | Hôtel des ventes |
+
+Le Bourg ajoute la quantité initiale pour les champs, les bateaux de pêche et les bateaux de haute mer. Pour une Écurie à quota global de 10 conversions d’un cheval, un ou deux Haras portent le total à 15 ou 20. Le compteur conserve les consommations du mois même si le bonus change. Le bonus vise les recettes à quota mensuel non exclusives de la ressource, sans augmenter le plafond à vie.
+
+La fiche Caravane des seigneurs et évêques utilise le maximum par étiquette « Max Caravane » avec un coefficient de 1. Le plafond commence à 5 et atteint 35 avec le Marché (+5) et la Grande Place marchande (+25). Les transactions restent limitées aux transports disponibles. Références dans le livre 1026-1.0, pages 51, 112–113 et 120–121.

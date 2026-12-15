@@ -196,8 +196,8 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/gestion-act
       await page.locator('#tradeDestinationContinue').click();
       await page.waitForSelector('#tradeRouteDialog[open]');
       await page.waitForSelector('#tradeRouteHint .trade-cost-card');
-      assert.match(await page.locator('#tradeRouteHint').innerText(), /2 segments terrestres/);
-      assert.equal(await page.locator('#tradeRouteHint dl > div').first().innerText(), 'Or\n6');
+      assert.match(await page.locator('#tradeRouteHint').innerText(), /1 baronnie hors départ/);
+      assert.equal(await page.locator('#tradeRouteHint dl > div').first().innerText(), 'Pierres\n3');
       assert.equal(await page.locator('#tradeRouteSave').isDisabled(), false);
       await page.screenshot({ path: path.join(output, `${mode?'admin':'joueur'}-${width}-trajet.png`), fullPage: true });
       await page.locator('#tradeRouteCancel').click();
@@ -213,7 +213,7 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/gestion-act
       await page.locator('.tab-btn[data-tab="commerce"]').click();
       const groupHeaders = page.locator('#tradeRoutes .trade-group-heading th');
       await groupHeaders.last().waitFor();
-      assert.deepEqual(await groupHeaders.allTextContents(), ['Voisins', 'Routes terrestres', 'Lignes maritimes']);
+      assert.deepEqual(await groupHeaders.allTextContents(), ['Voisins sans route commerciale', 'Routes terrestres', 'Lignes maritimes']);
       assert.equal(await page.locator('#tradeRoutes .trade-link-row').count(), 16);
       const expandedMap = await canvas.boundingBox();
       assert.ok(Math.abs(expandedMap.height - originalMap.height) <= 1);
@@ -226,6 +226,46 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/gestion-act
       await page.locator('.tab-btn[data-tab="commerce"]').click();
       await page.locator('#newTradeRouteBtn').click();
       await page.waitForFunction(() => document.getElementById('tradeCreationStatus').textContent.includes('Aucune nouvelle destination accessible'));
+      // Exemples des cartes Bourg, Haras, Place d’exécution et Caravane.
+      await page.route('**/api/my_seigneurie*', async route => {
+        const response = await route.fetch();
+        const data = await response.json();
+        data.baronyProps.field_limit = 40;
+        data.infrastructures = { 21: 2, 22: { built: 2 }, 23: { built: 1, effect_0_remaining: 10 }, 24: 1 };
+        await route.fulfill({ json: data });
+      });
+      await page.route('**/api/building_properties', route => route.fulfill({ json: [
+        { id: 10, label: 'Champ', max: 'field_limit' }
+      ] }));
+      await page.route('**/api/infrastructure_properties', route => route.fulfill({ json: [
+        { id: 21, label: 'Bourg', type: 'civil', effects: '[{"type":"barony_limit_bonus","amount":100}]' },
+        { id: 22, label: 'Haras', type: 'civil', effects: '[{"type":"monthly_production_bonus","resource":"chevaux","amount":5}]' },
+        { id: 23, label: 'Écurie', type: 'militaire', effects: '[{"type":"instant_production","resource":"chevaux","uses_per_month":10,"per_building":false,"amount":1}]' },
+        { id: 24, label: 'Place d’exécution', type: 'civil', effects: '[{"type":"revolt_theft_reduction","amount":25}]' },
+        { id: 25, label: 'Caravane', type: 'commercial', max: '{"tag":3,"per":1}' }
+      ] }));
+      await page.reload();
+      await page.locator('.tab-btn[data-tab="commerce"]').click();
+      await page.locator('#commercialInfraTable tr[data-id="25"]').waitFor();
+      assert.equal(await page.locator('#commercialInfraTable tr[data-id="25"] td').nth(3).innerText(), '5');
+      for (const [tab, selector, expected] of [['infra', '#buildingsTable tr[data-id="10"] td:nth-child(6)', '120'],
+        ['infraMili', '#militaryInfraTable .rem-cell', '20']]) {
+        await page.locator(`.tab-btn[data-tab="${tab}"]`).click();
+        const cell = page.locator(selector);
+        if (tab === 'infra') {
+          assert.equal(await cell.locator('strong').innerText(), expected);
+          const trigger = cell.locator('.tooltip');
+          if (width === 390) await trigger.tap(); else await trigger.hover();
+          const popup = page.locator('.gestion-tooltip:not([hidden])');
+          assert.match(await popup.innerText(), /Base\s+40/);
+          assert.match(await popup.innerText(), /Bourg\s+\+80/);
+        } else assert.equal(await cell.innerText(), expected);
+        await cell.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(output, `${mode?'admin':'joueur'}-${width}-${tab}-bonus.png`) });
+      }
+      await page.unroute('**/api/my_seigneurie*');
+      await page.unroute('**/api/building_properties');
+      await page.unroute('**/api/infrastructure_properties');
       bishop = true;
       await page.locator('.tab-btn[data-tab="infra"]').click();
       await page.reload();
@@ -252,10 +292,23 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/gestion-act
       const hasLabel = (table, label) => table.locator('input').evaluateAll((inputs, value) =>
         inputs.some(input => input.value === value), label);
       assert.equal(await hasLabel(buildings, 'Poste de Traite'), true);
+      for (const table of [buildings, infrastructures]) {
+        const editor = table.locator('.maximum-editor').first();
+        await editor.locator('select').first().selectOption('tag');
+        const fields = await editor.locator('select, input').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().toJSON()));
+        assert.ok(fields[0].bottom <= fields[1].top && fields[1].bottom <= fields[2].top);
+        assert.ok(fields[0].width < 150);
+        const pop = table.locator('th[data-key="workers_per_building"]');
+        assert.match(await pop.innerText(), /Pop\.\/bât\./);
+        const popWidth = (await pop.boundingBox()).width;
+        assert.ok(popWidth < 116, `Colonne Pop./bât. : ${popWidth} px`);
+        await editor.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(output, `administration-${width}-${await table.getAttribute('id')}.png`) });
+      }
       await tabs.getByRole('button', { name: 'Évêque' }).click();
       assert.equal(await hasLabel(buildings, 'Champ épiscopal'), true);
       assert.equal(await hasLabel(buildings, 'Poste de Traite'), false);
-      assert.match(await buildings.locator('thead').innerText(), /Moines par exemplaire/);
+      assert.match(await buildings.locator('thead').innerText(), /Pop\.\/bât\./);
       await page.screenshot({ path: path.join(output, `administration-${width}-eveque.png`), fullPage: true });
       assert.equal(await buildings.locator('thead th[data-key^="available_"]').count(), 0);
       await tabs.getByRole('button', { name: 'Pirate' }).click();
@@ -301,7 +354,7 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/gestion-act
       await resource.selectOption('maitres_oeuvre');
       const quantity = cost.locator('input[type="number"]');
       await quantity.fill('123456789012345');
-      assert.equal(await cost.evaluate(row => {
+      const space = await cost.evaluate(row => {
         const select = row.querySelector('select');
         const input = row.querySelector('input[type="number"]');
         const ctx = document.createElement('canvas').getContext('2d');
@@ -311,9 +364,10 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/gestion-act
           return ctx.measureText(text).width;
         };
         const option = select.selectedOptions[0].textContent;
-        return select.clientWidth >= measure(select, option) + 16 &&
-          input.clientWidth >= measure(input, input.value) + 18;
-      }), true);
+        return { resource: select.clientWidth - measure(select, option),
+          quantity: input.clientWidth - measure(input, input.value) };
+      });
+      assert.ok(space.resource >= 16 && space.quantity >= 18, JSON.stringify(space));
       await quantity.hover();
       await page.screenshot({ path: path.join(output, `administration-${width}-ressources.png`), fullPage: true });
       await resource.selectOption('or_');

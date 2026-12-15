@@ -4,7 +4,7 @@ L’onglet Gestion utilise `gestionAuctionHouse.js` et le contrat serveur/naviga
 
 ## Activation et effets administratifs
 
-Dans Administration → Bâtiments, ajouter l’effet **Débloque page → Hôtel des ventes** au marché, avec `{ "type": "unlock_page", "page": "hotel_des_ventes" }`. Aucun effet n’est automatiquement assigné aux définitions existantes. Le même effet peut être donné à l’atelier d’artisanat ou au trésorier selon le rôle.
+Dans Administration → Bâtiments, ajouter l’effet **Débloque page → Hôtel des ventes** au marché, avec `{ "type": "unlock_page", "page": "hotel_des_ventes" }`. Aucun effet n’est automatiquement assigné aux définitions existantes. Gestion affiche immédiatement l’onglet si le serveur annonce son déblocage, même pendant le chargement du catalogue. Un administrateur actif peut sélectionner un personnage sans compte utilisateur associé. Le même effet peut être donné à l’atelier d’artisanat ou au trésorier selon le rôle.
 
 Les bâtiments et infrastructures proposent cinq modificateurs `{ "type": "…", "amount": nombre }` :
 
