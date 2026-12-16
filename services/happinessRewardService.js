@@ -2,7 +2,7 @@ const { allSql, getSql, runSql, withImmediateTransaction } = require('../src/sql
 const { calculateProjection } = require('../src/seigneurieProjection');
 const { effectiveProperties } = require('./playerEffectService');
 const { resolvePlayer } = require('./influenceService');
-const { happinessRewardChance } = require('../src/happinessRules');
+const { happinessRewardChance, happinessRewards } = require('../src/happinessRules');
 
 async function migrateHappinessRewards(database) {
   const columns = await allSql(database, 'PRAGMA table_info(inventaire)');
@@ -18,12 +18,7 @@ function drawHappinessReward(idh, random) {
   if (!chance) return null;
   const roll = Math.floor(random() * 100) + 1;
   if (roll > chance) return { chance, roll };
-  const rewards = [
-    { kind: 'tax', gold: 30, message: '+30 or à la prochaine perception de taxes.' },
-    { kind: 'population', population: 20, militia: 20, message: '+20 habitants, dont 20 miliciens.' },
-    { kind: 'soldiers', soldiers: 60, message: '60 soldats gratuits à placer depuis l’Ost.' }
-  ];
-  return { chance, roll, ...rewards[Math.floor(random() * rewards.length)] };
+  return { chance, roll, ...happinessRewards[Math.floor(random() * happinessRewards.length)] };
 }
 
 async function placeHappinessSoldiers({ dbPath, actor, playerId, quantity }) {

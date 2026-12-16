@@ -416,15 +416,17 @@ function renderUpdatePanel(updateStatus, inventory = {}, production = {}) {
   const festivalDraft = container.querySelector('#festivalForm')
     ? Object.fromEntries(Object.keys(HappinessRules.festivalValues).map(key => [key, container.querySelector(`#festivalForm [name="${key}"]`).value])) : null;
   const previewRows = renderUpdatePreview(inventory, production, gameState.capacities, gameState.s?.population, gameState.domiciliation);
-  const happinessChance = gameState.s?.type === 'seigneur' ? HappinessRules.happinessRewardChance(gameState.revoltPreview?.idh) : 0;
+  const risk = gameState.revoltPreview;
+  const happinessChance = gameState.s?.type === 'seigneur' ? HappinessRules.happinessRewardChance(risk?.idh) : 0;
+  const bonusLabel = `Chance de bonus : ${happinessChance} %`;
   container.innerHTML = `
     <div class="update-panel-card">
       <h2 class="update-panel-value">Mise à jour : ${escapeHtml(formatUpdateStatusLabel(updateStatus.current) || updateStatus.currentLabel || '—')}</h2>
       <div class="update-next-period"><span>Prochaine mise à jour</span><strong>${escapeHtml(formatUpdateStatusLabel(updateStatus.next) || updateStatus.nextLabel || '—')}</strong></div>
       ${renderDomiciliationMetrics()}
-      ${happinessChance ? `<p>Chance de bonus d’IDH à la prochaine mise à jour : <strong>${happinessChance} %</strong>.</p>` : ''}
       ${inventory.prime_taxe_idh ? `<p>Prime à la prochaine perception de taxes : <strong>+${escapeHtml(inventory.prime_taxe_idh)} or</strong>.</p>` : ''}
-      ${gameState.revoltPreview ? `<div class="revolt-preview ${gameState.revoltPreview.chance ? 'revolt-warning' : 'revolt-safe'}" aria-live="polite"><strong>Risque de révolte : ${escapeHtml(gameState.revoltPreview.chance)}%</strong> · IDH prévu ${renderProjectedIDH(gameState.revoltPreview)}.${gameState.revoltPreview.reason === 'protected' ? ' Protection débutante active.' : gameState.revoltPreview.chance ? ' Consultez les conséquences dans la prévision.' : ''}</div>` : ''}
+      ${risk?.chance ? `<div class="revolt-preview revolt-warning" aria-live="polite"><strong>Risque de révolte : ${escapeHtml(risk.chance)}%</strong> · IDH prévu ${renderProjectedIDH(risk)}. Consultez les conséquences dans la prévision.</div>`
+        : happinessChance ? `<div class="happiness-reward-preview" aria-live="polite"><strong>${bonusLabel}</strong> · IDH prévu ${renderProjectedIDH(risk)}.</div>` : ''}
       ${blockers.length ? `<section class="update-blockers" aria-live="polite"><strong>Blocages à résoudre</strong><ul>${blockers.map(blocker => `<li>${escapeHtml(blocker.message || 'Mise à jour indisponible.')}</li>`).join('')}</ul></section>` : updateStatus.canAdvance ? '<p class="update-ready">Aucun blocage détecté. La mise à jour est disponible.</p>' : `<p class="update-blockers update-date-note">La prochaine période sera disponible à partir du ${escapeHtml(updateStatus.unlockLabel || 'la date indiquée par les organisateurs')}.</p>`}
       <div class="update-panel-actions">
         <button id="advanceUpdateBtn" class="control-btn"${updateStatus.canAdvance && !updateAdvancePending && !taxSavePending ? '' : ' disabled'}>Passer à la prochaine mise à jour</button>
@@ -435,8 +437,13 @@ function renderUpdatePanel(updateStatus, inventory = {}, production = {}) {
       <details class="update-preview"${previewWasOpen ? ' open' : ''}>
         <summary>Prévision</summary>
         <div class="update-preview-content">
-        <p class="update-preview-note">Variations après consommation et limites de stockage, hors réception des échanges et conséquences d’une éventuelle révolte.</p>
-        ${renderRevoltPreview(gameState.revoltPreview)}
+        <p class="update-preview-note">Variations après consommation et limites de stockage, hors réception des échanges${risk?.chance ? ' et conséquences d’une éventuelle révolte' : ''}.</p>
+        ${risk?.chance ? renderRevoltPreview(risk) : happinessChance ? `<section class="happiness-reward-preview">
+          <h4>${bonusLabel}</h4>
+          <p>Si le tirage réussit, une de ces récompenses est choisie à chances égales.</p>
+          <ul>${HappinessRules.happinessRewards.map(({ message }) => `<li>${escapeHtml(message)}</li>`).join('')}</ul>
+          <p>Aucune récompense : ${100 - happinessChance} %.</p>
+        </section>` : ''}
         ${previewRows ? `<div class="update-preview-table-wrap"><table class="admin-table update-preview-table"><thead><tr><th>Ressource</th><th>Variation</th><th>Informations</th></tr></thead><tbody>${previewRows}</tbody></table></div>` : '<p>Aucune variation prévue.</p>'}
         </div>
       </details>
@@ -461,9 +468,6 @@ function renderUpdatePanel(updateStatus, inventory = {}, production = {}) {
 }
 
 function renderRevoltPreview(risk) {
-  if (!risk) return '';
-  if (risk.reason === 'protected') return '<p class="revolt-preview">Protection débutante : aucune révolte à la prochaine mise à jour.</p>';
-  if (!risk.chance) return `<p class="revolt-preview">IDH prévu : ${escapeHtml(risk.idh)}. Aucun risque de révolte.</p>`;
   const losses = risk.possibleLosses || {};
   const target = risk.target === 'granary' ? 'Un grenier' : risk.target === 'market' ? 'Le marché' : `${risk.buildings} infrastructure${risk.buildings > 1 ? 's' : ''} au hasard`;
   const stolen = Object.entries(losses.stolen || {});

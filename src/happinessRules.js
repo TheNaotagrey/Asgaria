@@ -57,6 +57,11 @@
       stolenPercent: [10, 20, 40, 60, 80][level - 1], buildings: level <= 2 ? 1 : level - 2,
       target: level === 1 ? 'granary' : level === 2 ? 'market' : 'random', reason: 'risk' };
   }
+  const happinessRewards = Object.freeze([
+    { kind: 'tax', gold: 30, message: '+30 or à la prochaine perception de taxes.' },
+    { kind: 'population', population: 20, militia: 20, message: '+20 habitants, dont 20 miliciens.' },
+    { kind: 'soldiers', soldiers: 60, message: '60 soldats gratuits à placer depuis l’Ost.' }
+  ].map(Object.freeze));
   function happinessRewardChance(idh) {
     const level = Math.floor(number(idh));
     return level < 10 ? 0 : 20 + (Math.min(15, level) - 10) * 5;
@@ -137,5 +142,5 @@
     return { ...happiness, ...risk, festivalBonus, famineDeaths: deaths,
       possibleLosses: revoltLosses(risk, population, state, infrastructures ?? player.infrastructures, infrastructureProperties, { player: { ...player, buildings: buildings ?? player.buildings }, buildingProperties, baronyProperties }) };
   }
-  return { festivalValues, festivalQuote, calculateIDH, happinessRewardChance, revoltRisk, revoltLosses, resolveRevolt, updateHappinessPreview };
+  return { festivalValues, festivalQuote, calculateIDH, happinessRewards, happinessRewardChance, revoltRisk, revoltLosses, resolveRevolt, updateHappinessPreview };
 });

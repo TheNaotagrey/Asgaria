@@ -127,10 +127,14 @@ app.use(express.static(root));
       for (const rate of ['5', '8']) {
         releaseTax = null;
         await page.selectOption('#taxRate', rate);
-        assert.match(await page.locator('.update-panel-card > .revolt-preview').innerText(), rate === '5' ? /Risque de révolte : 0%/ : /Risque de révolte : 45%/);
+        if (rate === '5') {
+          assert.equal(await page.locator('#playerUpdatePanel :is(.revolt-preview, .happiness-reward-preview)').count(), 0);
+        } else {
+          assert.match(await page.locator('.update-panel-card > .revolt-preview').innerText(), /Risque de révolte : 45%/);
+          assert.deepEqual(await page.locator('#populationHappiness .tooltip-table tr').allTextContents(),
+            await page.locator('.update-panel-card > .revolt-preview .tooltip-table tr').allTextContents());
+        }
         assert.match(await page.locator('#populationHappiness').innerText(), rate === '5' ? /^5/ : /^2/);
-        assert.deepEqual(await page.locator('#populationHappiness .tooltip-table tr').allTextContents(),
-          await page.locator('.update-panel-card > .revolt-preview .tooltip-table tr').allTextContents());
         assert.equal(await page.locator('#advanceUpdateBtn').isDisabled(), true);
         while (!releaseTax) await new Promise(resolve => setTimeout(resolve, 10));
         releaseTax();
@@ -198,7 +202,8 @@ app.use(express.static(root));
       state.idhDetails = [{ label: 'Base', amount: 5 }, { label: 'Taxes', amount: 3 }, { label: 'Château', amount: 1 }];
       preview(); await page.reload(); await page.waitForSelector('#generalInfoTable');
       await page.locator('.update-preview > summary').click();
-      assert.match(await page.locator('.update-preview').innerText(), /Protection débutante : aucune révolte/);
+      assert.equal(await page.locator('#playerUpdatePanel :is(.revolt-preview, .happiness-reward-preview)').count(), 0);
+      assert.doesNotMatch(await page.locator('.update-preview').innerText(), /révolte/i);
       await page.screenshot({ path: path.join(output, `${prefix}-protection.png`), fullPage: true });
       assert.equal(await page.locator('.update-panel-card').getByRole('heading', { name: 'Filles de joie', exact: true }).count(), 0);
       assert.equal(await page.locator('#reserveCourtesan').count(), 0);
@@ -223,7 +228,10 @@ app.use(express.static(root));
       const bonuses = page.getByRole('region', { name: 'Bonus ponctuels' });
       await bonuses.getByRole('listitem').filter({ hasText: 'Fille de joie prévue' }).waitFor();
       assert.equal(await bonuses.count(), 1);
-      assert.match(await page.locator('.update-panel-card').innerText(), /Chance de bonus d’IDH.*20 %/);
+      const bonusBanner = page.locator('.update-panel-card > .happiness-reward-preview');
+      const rewardPreview = page.locator('.update-preview .happiness-reward-preview');
+      assert.match(await bonusBanner.innerText(), /Chance de bonus : 20 %/);
+      assert.equal(await page.locator('#playerUpdatePanel .revolt-preview').count(), 0);
       const populationIDH = page.locator('#populationHappiness .tooltip');
       assert.equal(await populationIDH.innerText(), '10');
       assert.equal(await populationIDH.locator('strong').count(), 0);
@@ -233,7 +241,7 @@ app.use(express.static(root));
       assert.match(populationTooltip, /Fille de joie\s+\+1/);
       await page.screenshot({ path: path.join(output, `${prefix}-idh-population-bonus.png`) });
       await page.keyboard.press('Escape');
-      const idhValue = page.locator('.update-panel-card > .revolt-preview .tooltip');
+      const idhValue = bonusBanner.locator('.tooltip');
       await idhValue.scrollIntoViewIfNeeded();
       if (width === 390) await idhValue.tap(); else { await idhValue.focus(); await page.keyboard.press('Enter'); }
       assert.equal(await page.locator('.gestion-tooltip:not([hidden])').innerText(), populationTooltip);
@@ -251,6 +259,18 @@ app.use(express.static(root));
       assert.deepEqual(await populationIDH.locator('.tooltip-table tr').allTextContents(),
         await idhValue.locator('.tooltip-table tr').allTextContents());
       assert.ok((await idhValue.locator('.tooltip-table tr').allTextContents()).includes('Base+5'));
+      state.idh++;
+      state.idhDetails.push({ label: 'Baronnie', amount: 1 });
+      preview();
+      await page.evaluate(mode => loadAndRender(mode ? 1 : undefined), mode);
+      assert.match(await bonusBanner.innerText(), /Chance de bonus : 40 %/);
+      assert.match(await rewardPreview.innerText(), /Chance de bonus : 40 %[\s\S]*Aucune récompense : 60 %/);
+      assert.deepEqual(await rewardPreview.locator('li').allTextContents(), [
+        '+30 or à la prochaine perception de taxes.',
+        '+20 habitants, dont 20 miliciens.',
+        '60 soldats gratuits à placer depuis l’Ost.'
+      ]);
+      await rewardPreview.screenshot({ path: path.join(output, `${prefix}-recompenses-idh.png`) });
       await bonuses.scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(output, `${prefix}-bonus-ponctuels.png`) });
       state.inventaire.soldats_idh_en_reserve = 60;

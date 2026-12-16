@@ -2376,7 +2376,7 @@ th.multi-col {
   }
 }
 /* Fêtes et risque de révolte dans le sommaire. */
-.temporary-bonuses, .revolt-preview { margin-top: 14px; padding: 12px; border: 1px solid #b8a88b; border-radius: 8px; }
+.temporary-bonuses, .revolt-preview, .happiness-reward-preview { margin-top: 14px; padding: 12px; border: 1px solid #b8a88b; border-radius: 8px; }
 .temporary-bonuses summary { cursor: pointer; font-weight: 600; }
 .temporary-bonuses h3 { margin: 0 0 8px; }
 .temporary-bonuses ul { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
@@ -2387,7 +2387,10 @@ th.multi-col {
 .festival-fields input { width: 100%; box-sizing: border-box; padding: 8px; }
 .festival-fields small { opacity: .8; }
 .revolt-warning { background: #fff3e3; color: #653c12; border-color: #bf8442; }
-.revolt-safe { background: #eff8f0; border-color: #a4bba7; color: #285c34; }
+.happiness-reward-preview { background: #eff8f0; border-color: #a4bba7; color: #285c34; }
+.happiness-reward-preview h4, .happiness-reward-preview p { margin: 0; }
+.happiness-reward-preview p, .happiness-reward-preview ul { margin-top: 8px; }
+.happiness-reward-preview ul { margin-bottom: 8px; padding-left: 20px; }
 .revolt-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .revolt-metrics span { display: block; font-size: .85rem; }
 .revolt-metrics strong { display: block; margin-top: 3px; font-size: 1.6rem; }
