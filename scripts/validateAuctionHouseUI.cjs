@@ -64,11 +64,11 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/auction-hou
       await f.sql(async db => {
         await runSql(db, 'DELETE FROM auction_events'); await runSql(db, 'DELETE FROM auction_offers');
         await runSql(db, "UPDATE players SET land_transactions=0,naval_transactions=0,infrastructures='{\"1\":{\"built\":1}}'");
-        await runSql(db, 'UPDATE inventaire SET or_=1000,fer=1000,vivres=100');
+        await runSql(db, 'UPDATE inventaire SET or_=1000,fer=1000,vivres=100,filles_de_joie=20');
         await runSql(db, 'INSERT OR REPLACE INTO building_properties (id,label,effects) VALUES (2,?,?)', ['Banque commerciale', '[{"type":"auction_commission_discount","amount":2},{"type":"auction_duration_bonus","amount":3},{"type":"auction_max_offers_bonus","amount":1}]']);
         await runSql(db, 'UPDATE players SET buildings=?', ['{"2":{"built":1,"active":1}}']);
       });
-      const offered = await f.deposit();
+      const offered = await f.deposit({ lot: { resource: 'filles_de_joie', amount: 10 } });
       const future = await f.sql(db => runSql(db, `INSERT INTO auction_offers
         (seller_id,resource,amount,prices_json,update_year,update_number,request_key,request_json)
         VALUES (3,'fer',75,'[{"resource":"or_","amount":100}]',1026,10,'future-ui','{}')`));
@@ -120,7 +120,15 @@ const output = path.resolve(process.env.UI_SCREENSHOT_DIR || 'output/auction-hou
       await page.screenshot({ path: path.join(output, `${mode ? 'admin' : 'joueur'}-${width}-apercu.png`), fullPage: true });
       await page.locator('#auctionDeposit summary').click();
       const form = page.locator('#auctionDepositForm');
+      await form.locator('[name="resource"]').selectOption('filles_de_joie');
+      await form.locator('[name="amount"]').fill('5');
+      await form.locator('[name="price_resource"]').selectOption('filles_de_joie');
+      await form.locator('[name="price_amount"]').fill('10');
+      await form.locator('[name="second_resource"]').selectOption('filles_de_joie');
+      await form.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(output, `${mode ? 'admin' : 'joueur'}-${width}-filles-de-joie-hv.png`) });
       await form.locator('[name="resource"]').selectOption('fer');
+      await form.locator('[name="price_resource"]').selectOption('or_');
       await form.locator('[name="amount"]').fill('10');
       await form.locator('[name="price_amount"]').fill('100');
       await form.locator('[name="second_resource"]').selectOption('fer');

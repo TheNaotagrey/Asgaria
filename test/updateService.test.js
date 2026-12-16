@@ -8,6 +8,60 @@ const { inventaireFields } = require('../transactions');
 const { runSql, getSql, withImmediateTransaction } = require('../src/sqliteTransaction');
 const { advanceSeigneurieUpdate, getUpdateReport } = require('../services/updateService');
 const { festivalSchema, organizeFestival } = require('../services/festivalService');
+const { migrateCourtesans, reserveCourtesan } = require('../services/courtesanService');
+const { migrateHappinessRewards, drawHappinessReward, placeHappinessSoldiers } = require('../services/happinessRewardService');
+
+test('le bonus réservé déclenche un tirage au seuil de 10, puis expire', async () => {
+  const fixture = await databaseFixture();
+  const args = { dbPath: fixture.dbPath, actor: { id: 4 }, expectedUpdate: { year: 1026, number: 9 } };
+  try {
+    await withImmediateTransaction(fixture.dbPath, async db => {
+      await migrateCourtesans(db);
+      await migrateHappinessRewards(db);
+      await runSql(db, 'UPDATE inventaire SET filles_de_joie=2 WHERE id=1');
+      await runSql(db, 'UPDATE seigneuries_info SET tax_rate=0 WHERE player_id=1');
+    });
+    await assert.rejects(reserveCourtesan({ ...args, playerId: 2 }), { status: 403 });
+    const attempts = await Promise.allSettled([reserveCourtesan(args), reserveCourtesan(args)]);
+    assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(attempts.find(result => result.status === 'rejected').reason.code, 'courtesan_pending');
+    await organizeFestival({ ...args, resources: { or_: 4 } });
+    const report = await advanceSeigneurieUpdate({ ...args, now: new Date(2026, 9, 3), random: () => 0 });
+    assert.equal(report.before.inventory.filles_de_joie, 1);
+    assert.equal(report.delta.happiness.idh, 10);
+    assert.equal(report.delta.happiness.reward.kind, 'tax');
+    assert.equal(report.events.find(event => event.type === 'fille_de_joie').bonus, 1);
+    const next = await advanceSeigneurieUpdate({ ...args, expectedUpdate: { year: 1026, number: 10 }, now: new Date(2027, 2, 1) });
+    assert.equal(next.delta.tax.or_, 30);
+    assert.equal(next.delta.happiness.courtesanBonus, 0);
+    await withImmediateTransaction(fixture.dbPath, async db => {
+      assert.deepEqual(await getSql(db, 'SELECT fille_de_joie_prevue, prime_taxe_idh FROM inventaire WHERE id=1'), {
+        fille_de_joie_prevue: 0, prime_taxe_idh: 0
+      });
+      await runSql(db, 'UPDATE inventaire SET soldats_idh_en_reserve=60 WHERE id=1');
+      await runSql(db, 'UPDATE infrastructure_properties SET effects=? WHERE id=3',
+        [JSON.stringify([{ type: 'storage', resource: 'hommes_darmes', amount: 50 }])]);
+    });
+    await placeHappinessSoldiers({ ...args, quantity: 17 });
+    await assert.rejects(placeHappinessSoldiers({ ...args, quantity: 44 }), { status: 400 });
+    await withImmediateTransaction(fixture.dbPath, async db => {
+      assert.deepEqual(await getSql(db, 'SELECT soldats_idh_en_reserve, hommes_darmes FROM inventaire WHERE id=1'), {
+        soldats_idh_en_reserve: 43, hommes_darmes: 17
+      });
+    });
+  } finally { fixture.cleanup(); }
+});
+
+test('le tirage d’IDH applique le barème et sélectionne chacune des trois récompenses', () => {
+  assert.equal(drawHappinessReward(9, () => assert.fail('aucun tirage')), null);
+  assert.deepEqual(drawHappinessReward(10, () => 0.2), { chance: 20, roll: 21 });
+  for (const [selection, expected] of [[0, 'tax'], [0.4, 'population'], [0.9, 'soldiers']]) {
+    const draws = [0.44, selection];
+    const reward = drawHappinessReward(16, () => draws.shift());
+    assert.equal(reward.chance, 45);
+    assert.equal(reward.kind, expected);
+  }
+});
 
 test('une production de renommée réduit sa dette sans la remettre artificiellement à zéro', async () => {
   const fixture = await databaseFixture();

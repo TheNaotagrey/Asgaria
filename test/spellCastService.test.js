@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const sqlite3 = require('sqlite3');
-const { castSpellAtomically, grimoireAction } = require('../services/spellCastService');
+const { castSpellAtomically, grimoireAction, grantAdvancedSpells } = require('../services/spellCastService');
+const { withImmediateTransaction } = require('../src/sqliteTransaction');
 
 function run(database, sql, params = []) {
   return new Promise((resolve, reject) => database.run(sql, params, function (error) {
@@ -34,10 +35,10 @@ async function fixture({ effect = { type: 'production', resource: 'vivres', amou
     CREATE TABLE seigneuries_info (player_id INTEGER PRIMARY KEY, spells_cast INTEGER);
     CREATE TABLE baronies (id INTEGER PRIMARY KEY, name TEXT);
     CREATE TABLE barony_connections (barony_id_1 INTEGER, barony_id_2 INTEGER, distance INTEGER);
-    CREATE TABLE seigneurs (id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE seigneurs (id INTEGER PRIMARY KEY, name TEXT, user_id INTEGER);
     CREATE TABLE infrastructure_properties (id INTEGER PRIMARY KEY, effects TEXT);
     CREATE TABLE barony_properties (barony_id INTEGER, effects TEXT);
-    CREATE TABLE spells (id INTEGER PRIMARY KEY, type TEXT, costs TEXT, effects TEXT, learning_costs TEXT);
+    CREATE TABLE spells (id INTEGER PRIMARY KEY, type TEXT, costs TEXT, effects TEXT, learning_costs TEXT, label TEXT);
     CREATE TABLE player_learned_spells (player_id INTEGER, spell_id INTEGER, PRIMARY KEY(player_id, spell_id));
     CREATE TABLE transactions (seigneurie_id INTEGER, resource TEXT, amount INTEGER);
   `);
@@ -46,7 +47,7 @@ async function fixture({ effect = { type: 'production', resource: 'vivres', amou
   await run(database, 'INSERT INTO seigneuries_info VALUES (1,0)');
   await run(database, "INSERT INTO baronies VALUES (1,'Origine'),(2,'Cible')");
   await run(database, 'INSERT INTO barony_connections VALUES (1,2,1)');
-  await run(database, "INSERT INTO seigneurs VALUES (1,'Lanceur'),(2,'Cible')");
+  await run(database, "INSERT INTO seigneurs VALUES (1,'Lanceur',1),(2,'Cible',2)");
   await run(database, 'INSERT INTO infrastructure_properties VALUES (1,?)', [JSON.stringify([{ type: 'spell_success', amount: successBonus }, ...(max ? [{ type: 'spell_max_per_month', amount: max }] : [])])]);
   if (secondInfrastructure.length) await run(database, 'INSERT INTO infrastructure_properties VALUES (2,?)', [JSON.stringify(secondInfrastructure)]);
   await run(database, 'INSERT INTO spells (id,type,costs,effects) VALUES (1,?,?,?)', ['base', JSON.stringify(costs), JSON.stringify([effect])]);
@@ -155,28 +156,25 @@ test('un sort négatif paie la quantité demandée et retire au plus le stock di
   } finally { cleanupFixture(directory); }
 });
 
-test('le grimoire empêche un échange volontaire et permet un remplacement après une perte de capacité', async () => {
-  const { dbPath, directory } = await fixture({ secondInfrastructure: [{ type: 'advanced_spell_max', amount: 1 }] });
-  const action = (action, ...spellIds) => grimoireAction({ dbPath, playerId: 1, action, spellIds });
+test('l’université offre un sort inconnu, autorise plusieurs achats et conserve les sorts si elle disparaît', async () => {
+  const { dbPath, directory } = await fixture({ secondInfrastructure: [{ type: 'university_magic' }] });
+  const action = (action, ...spellIds) => grimoireAction({ dbPath, actor: { id: 1 }, action, spellIds });
   const cast = spellId => castSpellAtomically({ dbPath, sourceSeigneurieId: 1, targetSeigneurieId: 2, spellId });
   try {
     await writeDb(dbPath, `INSERT INTO spells VALUES
-      (2,'advanced','{}','[]','{"or_":2}'),(3,'advanced','{}','[]','{"or_":3}')`);
+      (2,'advanced','{}','[]','{"or_":2}','Sort 2'),(3,'advanced','{}','[]','{"or_":3}','Sort 3'),
+      (4,'advanced','{}','[]','{"or_":1}','Sort 4'),(5,'advanced','{}','[]','{"or_":1}','Sort 5')`);
     await assert.rejects(cast(2), { code: 'spell_not_learned' });
-    assert.deepEqual(await action('learn', 2), { capacity: 1, learned: [2] });
+    const grant = await withImmediateTransaction(dbPath, db => grantAdvancedSpells(db, 1, 1, () => 0));
+    assert.deepEqual(grant, [{ id: 2, label: 'Sort 2' }]);
+    assert.deepEqual(await action('learn', 3), { canLearn: true, learned: [2, 3] });
+    assert.deepEqual(await action('learn', 4), { canLearn: true, learned: [2, 3, 4] });
+    await assert.rejects(action('learn', 3), { code: 'already_learned' });
     assert.equal((await cast(2)).success, true);
-    await assert.rejects(action('learn', 3), { code: 'grimoire_full' });
-    await assert.rejects(action('forget', 2), { code: 'cannot_forget' });
-
     await writeDb(dbPath, `UPDATE seigneuries SET infrastructures='{"1":1}' WHERE id=1`);
-    await assert.rejects(cast(2), { code: 'grimoire_over_capacity' });
-    await writeDb(dbPath, `UPDATE seigneuries SET infrastructures='{"1":1,"2":1}' WHERE id=1`);
-    await assert.rejects(action('forget', 2), { code: 'cannot_forget' });
-
-    await writeDb(dbPath, `UPDATE seigneuries SET infrastructures='{"1":1}' WHERE id=1`);
-    assert.deepEqual(await action('forget', 2), { capacity: 0, learned: [] });
-    await writeDb(dbPath, `UPDATE seigneuries SET infrastructures='{"1":1,"2":1}' WHERE id=1`);
-    assert.deepEqual(await action('learn', 3), { capacity: 1, learned: [3] });
-    assert.deepEqual(await readDb(dbPath, 'SELECT or_ FROM inventaire WHERE id=1'), { or_: 5 });
+    assert.equal((await cast(2)).success, true);
+    await assert.rejects(action('learn', 5), { code: 'university_required' });
+    assert.deepEqual(await action('read'), { canLearn: false, learned: [2, 3, 4] });
+    assert.deepEqual(await readDb(dbPath, 'SELECT or_ FROM inventaire WHERE id=1'), { or_: 6 });
   } finally { cleanupFixture(directory); }
 });

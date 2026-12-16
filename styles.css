@@ -1945,7 +1945,7 @@ th.multi-col {
     font-size: 0.8rem;
   }
   .gestion-page #spellList .spell-qty {
-    width: 4em;
+    width: 6.5em;
     min-width: 0;
   }
 }
@@ -2376,9 +2376,12 @@ th.multi-col {
   }
 }
 /* Fêtes et risque de révolte dans le sommaire. */
-.festival-panel, .revolt-preview { margin-top: 14px; padding: 12px; border: 1px solid #b8a88b; border-radius: 8px; }
-.festival-panel summary { cursor: pointer; font-weight: 600; }
-.festival-panel h3 { margin: 0 0 8px; }
+.temporary-bonuses, .revolt-preview { margin-top: 14px; padding: 12px; border: 1px solid #b8a88b; border-radius: 8px; }
+.temporary-bonuses summary { cursor: pointer; font-weight: 600; }
+.temporary-bonuses h3 { margin: 0 0 8px; }
+.temporary-bonuses ul { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.temporary-bonuses li > strong { margin-left: 4px; }
+.temporary-bonuses > p { margin: 8px 0 0; }
 .festival-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .festival-fields label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .festival-fields input { width: 100%; box-sizing: border-box; padding: 8px; }
@@ -2400,7 +2403,7 @@ th.multi-col {
 .revolt-loss-table th, .revolt-loss-table td { padding: 7px; }
 .revolt-loss-table td:last-child { text-align: right; white-space: nowrap; }
 .revolt-preview p { margin: 8px 0; overflow-wrap: anywhere; }
-.festival-panel button { white-space: normal; }
+.temporary-bonuses button { white-space: normal; }
 @media (max-width: 600px) { .festival-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* Hôtel des ventes : mêmes panneaux, contrôles et couleurs que Gestion. */
 #auctionHouse { max-width: 1400px; margin: 0 auto; color: #333; }

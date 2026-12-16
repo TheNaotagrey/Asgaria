@@ -19,6 +19,7 @@ const militaryResources = [
 ];
 
 const extraResources = [
+  ['filles_de_joie', 'Filles de joie'],
   ['domiciliations', 'Domiciliations'], ['esclaves', 'Esclaves'], ['prestige', 'Prestige'], ['renommee', 'Renommée'],
 ];
 

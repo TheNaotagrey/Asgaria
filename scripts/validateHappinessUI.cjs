@@ -16,7 +16,7 @@ const place = { id: 4, label: 'Place d’exécution', type: 'civil',
 function reset(protectedPlayer = false) {
   state = { seigneurie: { id: 1, type: 'seigneur', seigneur_id: 1, population: 300, tax_rate: 8, beginner_protection: protectedPlayer ? 1 : 0 },
     seigneur: { name: 'Aëlor', player_name: 'Propriétaire elfe', religion_id: 1 }, barony: { id: 1, name: 'Lunepierre', religion_pop_id: 1 },
-    inventaire: { or_: 100, vivres: 5000, rhum: 20, fourrure: 2, huile: 2, epices: 2,
+    inventaire: { or_: 100, vivres: 5000, rhum: 20, fourrure: 2, huile: 2, epices: 2, filles_de_joie: 2,
       pierre: 300, fer: 150, lingot_or: 15, antidote: 9, armureries: 40, grague: 25,
       ivoire: 15, soie: 15, teinture: 15, sel: 15, perle: 15, encens: 15, vin: 15, pierre_precieuse: 15 },
     buildings: {}, infrastructures: { 4: { built: 1 } }, employment: { employed: 0, slaves: 0 }, production: { or_: 24, vivres: -4500 }, capacities: { vivres: 5000 },
@@ -26,7 +26,7 @@ function reset(protectedPlayer = false) {
 }
 function preview() {
   const risk = revoltRisk(state.idh, state.seigneurie);
-  state.revoltPreview = { ...risk, festivalBonus: state.festival?.bonus || 0,
+  state.revoltPreview = { ...risk, idhDetails: state.idhDetails, festivalBonus: state.festival?.bonus || 0,
     possibleLosses: revoltLosses(risk, state.seigneurie.population, state.inventaire, state.infrastructures, [place]) };
 }
 const report = { id: 7, current_update_label: 'Mars 1026', before: { population: 300, inventory: { or_: 100 } },
@@ -38,8 +38,8 @@ app.use('/api', (req, res) => {
     releaseTax = () => {
       if (rejectTax) return res.status(400).json({ error: 'Taxe refusée pour ce test.' });
       state.seigneurie.tax_rate = req.body.tax_rate;
-      state.idh = calculateIDH({ player: state.seigneurie, lord: state.seigneur, barony: state.barony,
-        inventory: state.inventaire, festivalBonus: state.festival?.bonus || 0 }).idh;
+      Object.assign(state, calculateIDH({ player: state.seigneurie, lord: state.seigneur, barony: state.barony,
+        inventory: state.inventaire, festivalBonus: state.festival?.bonus || 0, courtesanBonus: state.courtesanBonus }));
       state.production.or_ = Math.floor(state.seigneurie.population * req.body.tax_rate / 100);
       preview(); res.json({ tax_rate: req.body.tax_rate });
     };
@@ -54,18 +54,46 @@ app.use('/api', (req, res) => {
     Object.assign(infraDefinition, req.body);
     return res.json({ changes: 1 });
   }
-  if (req.path === '/my_seigneurie') return res.json(state);
+  if (req.path === '/my_seigneurie') {
+    // Un serveur déjà lancé peut encore renvoyer le calcul de gauche sans la fille de joie.
+    const population = state.courtesanBonus ? {
+      idh: state.idh - state.courtesanBonus,
+      idhDetails: state.idhDetails.filter(detail => detail.label !== 'Fille de joie')
+    } : {};
+    return res.json({ ...state, ...population });
+  }
+  if (req.path === '/seigneurie/filles_de_joie') {
+    assert.equal(req.body.seigneurie_id, admin ? 1 : undefined);
+    assert.deepEqual(req.body.expected_update, state.updateStatus.current);
+    state.courtesanBonus = 1;
+    state.inventaire.filles_de_joie--;
+    state.idh += 1;
+    state.idhDetails.push({ label: 'Fille de joie', amount: 1 });
+    preview();
+    return res.json({ ok: true });
+  }
+  if (req.path === '/seigneurie/soldats_idh') {
+    assert.equal(req.body.seigneurie_id, admin ? 1 : undefined);
+    assert.equal(req.body.quantity, 17);
+    state.inventaire.soldats_idh_en_reserve -= 17;
+    state.inventaire.hommes_darmes = 17;
+    return res.json({ ok: true });
+  }
   if (req.path === '/seigneurie/festival') {
     lastPayload = req.body;
     if (failFestival) return res.status(400).json({ error: 'Ressources insuffisantes : or.' });
     state.festival = festivalQuote(req.body.resources, state.seigneurie.population);
     Object.entries(req.body.resources).forEach(([key, value]) => state.inventaire[key] -= value);
-    state.idh += state.festival.bonus; preview();
+    state.idh += state.festival.bonus;
+    state.idhDetails.push({ label: 'Fête populaire (prochaine mise à jour)', amount: state.festival.bonus });
+    preview();
     return res.json({ ok: true, festival: state.festival });
   }
   if (req.path === '/seigneurie/advance_update') {
     const protectedByFestival = Boolean(state.festival);
-    delete state.festival; state.idh = 2; preview();
+    delete state.festival; delete state.courtesanBonus;
+    state.idh = 2; state.idhDetails = [{ label: 'Base', amount: 5 }, { label: 'Taxes', amount: -3 }];
+    preview();
     return res.json({ ok: true, report: protectedByFestival ? { ...report, before: {}, after: {}, delta: {}, events: [
       { title: 'Fête populaire', details: 'Bonus de +3 IDH utilisé, puis expiré.' },
       { title: 'Révolte : aucune', details: 'IDH 5. Aucun risque de révolte.' }
@@ -100,6 +128,9 @@ app.use(express.static(root));
         releaseTax = null;
         await page.selectOption('#taxRate', rate);
         assert.match(await page.locator('.update-panel-card > .revolt-preview').innerText(), rate === '5' ? /Risque de révolte : 0%/ : /Risque de révolte : 45%/);
+        assert.match(await page.locator('#populationHappiness').innerText(), rate === '5' ? /^5/ : /^2/);
+        assert.deepEqual(await page.locator('#populationHappiness .tooltip-table tr').allTextContents(),
+          await page.locator('.update-panel-card > .revolt-preview .tooltip-table tr').allTextContents());
         assert.equal(await page.locator('#advanceUpdateBtn').isDisabled(), true);
         while (!releaseTax) await new Promise(resolve => setTimeout(resolve, 10));
         releaseTax();
@@ -118,7 +149,8 @@ app.use(express.static(root));
       await page.locator('.update-preview-content').evaluate(el => el.scrollTop = 0);
       const prefix = `${mode ? 'admin' : 'joueur'}-${width}`;
       const theft = page.locator('.revolt-stolen summary .tooltip');
-      assert.match(await theft.locator('strong').innerText(), /30\s*%/);
+      assert.match(await theft.innerText(), /30\s*%/);
+      assert.equal(await theft.locator('strong').count(), 0);
       if (width === 390) await theft.tap(); else await theft.hover();
       const theftPopup = page.locator('.gestion-tooltip:not([hidden])');
       assert.match(await theftPopup.innerText(), /Base\s+40\s*%/);
@@ -132,7 +164,7 @@ app.use(express.static(root));
       await page.locator('.revolt-loss-table').scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(output, `${prefix}-consequences.png`), fullPage: true });
       await page.locator('.revolt-stolen summary').click();
-      await page.locator('.festival-panel summary').click();
+      await page.locator('#festivalOrganizer summary').click();
       await page.locator('#festivalForm input[name="or_"]').fill('7');
       assert.match(await page.locator('#festivalQuote').innerText(), /Bonus : \+3 IDH/);
       assert.match(await page.locator('#festivalQuote').innerText(), /Risque après fête : 0%/);
@@ -148,7 +180,7 @@ app.use(express.static(root));
       assert.equal(await page.locator('#festivalForm input[name="or_"]').inputValue(), '7');
       failFestival = false;
       await page.locator('#festivalForm button').click();
-      await page.waitForFunction(() => document.querySelector('.festival-panel')?.textContent.includes('Fête populaire prévue'));
+      await page.waitForFunction(() => document.querySelector('.temporary-bonuses')?.textContent.includes('Fête populaire prévue'));
       assert.equal(lastPayload.resources.or_, 7);
       assert.equal(lastPayload.seigneurie_id, mode ? 1 : undefined);
       await page.locator('#advanceUpdateBtn').click();
@@ -162,10 +194,72 @@ app.use(express.static(root));
       await page.screenshot({ path: path.join(output, `${prefix}-releve.png`), fullPage: true });
       await page.locator('#updateReportClose').click();
       assert.equal(await page.locator('#festivalForm').count(), 1);
-      reset(true); await page.reload(); await page.waitForSelector('#generalInfoTable');
+      reset(true); state.idh = 9; state.inventaire.filles_de_joie = 0;
+      state.idhDetails = [{ label: 'Base', amount: 5 }, { label: 'Taxes', amount: 3 }, { label: 'Château', amount: 1 }];
+      preview(); await page.reload(); await page.waitForSelector('#generalInfoTable');
       await page.locator('.update-preview > summary').click();
       assert.match(await page.locator('.update-preview').innerText(), /Protection débutante : aucune révolte/);
       await page.screenshot({ path: path.join(output, `${prefix}-protection.png`), fullPage: true });
+      assert.equal(await page.locator('.update-panel-card').getByRole('heading', { name: 'Filles de joie', exact: true }).count(), 0);
+      assert.equal(await page.locator('#reserveCourtesan').count(), 0);
+      const stockRow = page.locator('#basicResourcesTable tr').filter({ has: page.getByRole('cell', { name: 'Filles de joie', exact: true }) });
+      if (mode) assert.equal(await stockRow.locator('input').inputValue(), '0');
+      else assert.equal(await stockRow.getByRole('cell', { name: '0', exact: true }).count(), 1);
+      await stockRow.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(output, `${prefix}-filles-de-joie-inventaire-zero.png`) });
+      state.inventaire.filles_de_joie = 2;
+      await page.evaluate(mode => loadAndRender(mode ? 1 : undefined), mode);
+      if (mode) assert.equal(await stockRow.locator('input').inputValue(), '2');
+      else assert.equal(await stockRow.getByRole('cell', { name: '2', exact: true }).count(), 1);
+      await stockRow.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(output, `${prefix}-filles-de-joie-inventaire.png`) });
+      await page.evaluate(() => { showTradeDialog('Lunepierre', ['land']); });
+      const tradeResources = page.locator('#tradeList select');
+      await tradeResources.selectOption('filles_de_joie');
+      await page.locator('#tradeList input[type="number"]').fill('2');
+      await page.screenshot({ path: path.join(output, `${prefix}-filles-de-joie-commerce.png`) });
+      await page.locator('#tradeCancel').click();
+      await page.locator('#reserveCourtesan').click();
+      const bonuses = page.getByRole('region', { name: 'Bonus ponctuels' });
+      await bonuses.getByRole('listitem').filter({ hasText: 'Fille de joie prévue' }).waitFor();
+      assert.equal(await bonuses.count(), 1);
+      assert.match(await page.locator('.update-panel-card').innerText(), /Chance de bonus d’IDH.*20 %/);
+      const populationIDH = page.locator('#populationHappiness .tooltip');
+      assert.equal(await populationIDH.innerText(), '10');
+      assert.equal(await populationIDH.locator('strong').count(), 0);
+      await populationIDH.scrollIntoViewIfNeeded();
+      if (width === 390) await populationIDH.tap(); else { await populationIDH.focus(); await page.keyboard.press('Enter'); }
+      const populationTooltip = await page.locator('.gestion-tooltip:not([hidden])').innerText();
+      assert.match(populationTooltip, /Fille de joie\s+\+1/);
+      await page.screenshot({ path: path.join(output, `${prefix}-idh-population-bonus.png`) });
+      await page.keyboard.press('Escape');
+      const idhValue = page.locator('.update-panel-card > .revolt-preview .tooltip');
+      await idhValue.scrollIntoViewIfNeeded();
+      if (width === 390) await idhValue.tap(); else { await idhValue.focus(); await page.keyboard.press('Enter'); }
+      assert.equal(await page.locator('.gestion-tooltip:not([hidden])').innerText(), populationTooltip);
+      await page.screenshot({ path: path.join(output, `${prefix}-idh-mise-a-jour.png`) });
+      await page.keyboard.press('Escape');
+      await page.screenshot({ path: path.join(output, `${prefix}-idh-prevu.png`), fullPage: true });
+      await bonuses.locator('#festivalOrganizer summary').click();
+      await bonuses.locator('#festivalForm input[name="or_"]').fill('7');
+      await bonuses.getByRole('button', { name: 'Dépenser et organiser la fête' }).click();
+      await bonuses.getByRole('listitem').filter({ hasText: 'Fête populaire prévue' }).waitFor();
+      assert.match(await bonuses.innerText(), /Fête populaire prévue\s+\+3 IDH\s+Fille de joie prévue\s+\+1 IDH/);
+      assert.equal(await populationIDH.innerText(), '13');
+      assert.equal(await idhValue.innerText(), '13');
+      assert.equal(await idhValue.locator('strong').count(), 0);
+      assert.deepEqual(await populationIDH.locator('.tooltip-table tr').allTextContents(),
+        await idhValue.locator('.tooltip-table tr').allTextContents());
+      assert.ok((await idhValue.locator('.tooltip-table tr').allTextContents()).includes('Base+5'));
+      await bonuses.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(output, `${prefix}-bonus-ponctuels.png`) });
+      state.inventaire.soldats_idh_en_reserve = 60;
+      await page.evaluate(mode => loadAndRender(mode ? 1 : undefined), mode);
+      await page.locator('.tab-btn[data-tab="ost"]').click();
+      await page.getByLabel('Soldats à placer').fill('17');
+      await page.getByRole('button', { name: 'Placer les soldats' }).click();
+      await page.getByText('43 soldats à placer.').waitFor();
+      await page.screenshot({ path: path.join(output, `${prefix}-soldats-idh.png`), fullPage: true });
       await page.close();
     }
     admin = true;

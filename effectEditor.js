@@ -388,6 +388,8 @@
             qty.placeholder = typeSel.value.endsWith('_discount') ? 'Points de pourcentage' : 'Quantité';
             qty.value = data.amount ?? '';
             return;
+          }else if(EffectCatalog.byId[typeSel.value]?.field === null){
+            return;
           }else if(EffectCatalog.byId[typeSel.value]?.field === 'amount'){
             qty.style.display = '';
           }else if(typeSel.value === 'unlock_page'){
@@ -455,6 +457,7 @@
           max: row.querySelector('[data-role="max"]').value === '' ? null : Number(row.querySelector('[data-role="max"]').value) }];
         if (['building', 'infrastructure', 'tag'].includes(definition?.field)) return [{ type, [definition.field]: target, amount }];
         if (definition?.field === 'resource') return [{ type, resource: target, amount }];
+        if (definition?.field === null) return [{ type }];
         return [{ type, amount }];
       }));
       const error = document.createElement('p');

@@ -69,7 +69,7 @@ const server = http.createServer((req, res) => {
       : url.pathname === '/api/baronies' ? [{ id: 1, name: 'Valmont' }, { id: 2, name: 'Hautbois' }]
       : url.pathname === '/api/trade_routes' ? [{ id: 1, barony_id_1: 1, barony_id_2: 2, path: [] }]
       : url.pathname === '/api/spells' ? [{ id: 1, type: 'base', label: 'Bénédiction des récoltes', description: 'Améliore les récoltes.', costs: '{"points_magique":10}', effects: '[]' }]
-      : url.pathname === '/api/spell_targets' ? { targets: [{ seigneurie_id: 1, barony_name: 'Valmont', distance: 0 }] } : [];
+      : url.pathname === '/api/spell_targets' ? { targets: [{ seigneurie_id: 1, barony_id: 1, barony_name: 'Valmont', distance: 0 }] } : [];
     if (/^\/api\/trade_transactions\/\d+$/.test(url.pathname)) {
       const transaction = transactions.find(tx => tx.id === Number(url.pathname.split('/').pop()));
       res.setHeader('Content-Type', 'application/json');
@@ -85,6 +85,71 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 
+async function validateMagic(browser, url, errors) {
+  infrastructureProperties.push({ id: 8, label: 'Université', type: 'civil', costs: '{}', max: '5',
+    player_type: 'seigneur', effects: '[{"type":"university_magic"}]' });
+  const magicSpells = [
+    { id: 10, type: 'base', label: 'Vivres +', description: '+ 10 Vivres/PM (Max 1500 Vivres)', costs: '{}',
+      effects: '[{"type":"variable_production","resource":"vivres","ratio":10,"max":1500}]' },
+    { id: 11, type: 'advanced', label: 'Sort de l’université', costs: '{}', effects: '[]' },
+    { id: 12, type: 'advanced', label: 'Sort à acheter', costs: '{}', effects: '[]' }
+  ];
+  state.basicSpellDiscount = 5;
+  state.basicSpellDiscountDetails = [{ label: 'Base', amount: 0 }, { label: 'Laboratoire arcanique', amount: 5 }];
+  for (const admin of [false, true]) for (const width of [1440, 390]) {
+    adminMode = admin;
+    let known = [];
+    delete state.infrastructures[8];
+    const magicPage = await browser.newPage({ viewport: { width, height: 900 }, hasTouch: width === 390 });
+    magicPage.on('pageerror', error => errors.push(error.message));
+    await magicPage.route('https://**', route => route.abort());
+    await magicPage.route('**/api/spells', route => route.fulfill({ json: magicSpells }));
+    await magicPage.route(/\/api\/grimoire(?:\?.*)?$/, route => {
+      assert.equal(new URL(route.request().url()).searchParams.get('seigneurie_id'), admin ? '1' : null);
+      return route.fulfill({ json: { canLearn: known.length > 0, learned: known } });
+    });
+    await magicPage.route('**/api/grimoire/learn', route => {
+      assert.deepEqual(route.request().postDataJSON(), { spell_ids: [12], ...(admin ? { seigneurie_id: 1 } : {}) });
+      known = [11, 12];
+      return route.fulfill({ json: { canLearn: true, learned: known } });
+    });
+    await magicPage.route('**/api/infrastructure', route => {
+      assert.equal(Number(route.request().postDataJSON().id), 8);
+      state.infrastructures[8] = { built: 1 };
+      known = [11];
+      return route.fulfill({ json: { learnedSpells: [magicSpells[1]] } });
+    });
+    await magicPage.goto(url);
+    await magicPage.waitForSelector('#spellList .spell-qty', { state: 'attached' });
+    await magicPage.locator('.tab-btn[data-tab="infra"]').click();
+    await magicPage.locator('.infra-build-btn[data-id="8"]').click();
+    const popup = magicPage.getByRole('dialog', { name: 'Sort avancé appris' });
+    await popup.waitFor();
+    assert.match(await popup.innerText(), /Sort de l’université/);
+    const prefix = `${admin ? 'admin' : 'joueur'}-${width}`;
+    await magicPage.screenshot({ path: path.join(output, `${prefix}-universite.png`) });
+    await popup.getByRole('button', { name: 'Fermer' }).click();
+    await magicPage.locator('.tab-btn[data-tab="magie"]').click();
+    const quantity = magicPage.getByLabel('Quantité pour Vivres +');
+    await quantity.fill('-1500');
+    const cost = magicPage.locator('.spell-cost[data-id="10"] .tooltip');
+    assert.match(await cost.innerText(), /143 Points magiques/);
+    assert.equal(await cost.locator('strong').count(), 0);
+    const description = magicPage.locator('.spell-cost[data-id="10"] + td .tooltip');
+    assert.match(await description.innerText(), /10,5263 Vivres\/PM/);
+    assert.equal(await description.locator('strong').count(), 0);
+    if (width === 390) await cost.tap(); else await cost.hover();
+    assert.match(await magicPage.locator('.gestion-tooltip:not([hidden])').innerText(), /150 Points magiques.*Laboratoire arcanique/s);
+    await magicPage.screenshot({ path: path.join(output, `${prefix}-rabais-sort.png`) });
+    await magicPage.keyboard.press('Escape');
+    await magicPage.locator('#spellToLearn').selectOption('12');
+    await magicPage.getByRole('button', { name: 'Apprendre le sort' }).click();
+    await magicPage.getByRole('cell', { name: 'Sort à acheter' }).waitFor();
+    await magicPage.screenshot({ path: path.join(output, `${prefix}-grimoire.png`), fullPage: true });
+    await magicPage.close();
+  }
+}
+
 (async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ headless: true, ...(process.env.UI_BROWSER_PATH ? { executablePath: process.env.UI_BROWSER_PATH } : {}) });
@@ -96,6 +161,12 @@ const server = http.createServer((req, res) => {
     page.on('pageerror', error => errors.push(error.message));
     await page.route('https://**', route => route.abort());
     const url = `http://127.0.0.1:${server.address().port}/gestion.html`;
+    if (process.argv.includes('--magie')) {
+      await validateMagic(browser, url, errors);
+      assert.deepEqual(errors, []);
+      console.log(`Magie vérifiée en joueur et administrateur à 1440 et 390 px. Captures : ${output}`);
+      return;
+    }
     for (const admin of [false, true]) {
       adminMode = admin;
       const summaryPrefix = admin ? 'sommaire-admin' : 'sommaire';
@@ -384,6 +455,7 @@ const server = http.createServer((req, res) => {
         assert.deepEqual(lastBuildPayload.path, [1]);
       }
     }
+    await validateMagic(browser, url, errors);
     assert.deepEqual(errors, []);
     console.log('UI vérifiée : sommaire à 4 largeurs ; 7 onglets en modes joueur et administrateur à 1440, 1024 et 390 px ; styles communs, champs admin, actions spéciales, sélection de seigneurie, magie et transactions. Aucun chevauchement, débordement de page ni erreur JavaScript.');
     console.log(`Captures : ${output}`);

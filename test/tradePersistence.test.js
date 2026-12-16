@@ -90,6 +90,22 @@ test('domiciliations : seul le mercenaire peut envoyer, avec débit et livraison
   } finally { await closeFixture(f); }
 });
 
+test('les filles de joie sont envoyées et reçues par le commerce ordinaire', async () => {
+  const f = await createFixture();
+  try {
+    await run(f.database, "ALTER TABLE players ADD COLUMN type TEXT DEFAULT 'seigneur'");
+    await run(f.database, 'ALTER TABLE inventaire ADD COLUMN filles_de_joie INTEGER DEFAULT 0');
+    await run(f.database, 'UPDATE inventaire SET filles_de_joie=5 WHERE id=1');
+    await run(f.database, 'UPDATE players SET update_number=3 WHERE id=20');
+    await createTradeTransactionAtomically(f.databasePath, {
+      seigneurieId: 10, inventoryId: 1, startBaronyId: 1, targetBaronyId: 2, destinationId: 20,
+      type: 'land', resources: { filles_de_joie: 3 }
+    });
+    assert.deepStrictEqual(await get(f.database, 'SELECT filles_de_joie FROM inventaire WHERE id=1'), { filles_de_joie: 2 });
+    assert.deepStrictEqual(await get(f.database, 'SELECT filles_de_joie FROM inventaire WHERE id=2'), { filles_de_joie: 3 });
+  } finally { await closeFixture(f); }
+});
+
 test('une transaction sans liaison est refusée sans modifier les ressources', async () => {
   const fixture = await createFixture();
   try {

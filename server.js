@@ -29,8 +29,10 @@ const { constructionTags, constructionMaximum, tradeCapacity, buildingRequiremen
 const { employmentAllowed } = require('./src/employmentPolicy');
 const { advanceSeigneurieUpdate } = require('./services/updateService');
 const { festivalSchema, organizeFestival } = require('./services/festivalService');
+const { migrateCourtesans, reserveCourtesan } = require('./services/courtesanService');
+const { migrateHappinessRewards, placeHappinessSoldiers } = require('./services/happinessRewardService');
 const { calculateIDH, updateHappinessPreview } = require('./src/happinessRules');
-const { castSpellAtomically, grimoireAction } = require('./services/spellCastService');
+const { castSpellAtomically, grimoireAction, grantAdvancedSpells } = require('./services/spellCastService');
 const { buildingFields, validateBuildingDefinition } = require('./services/buildingCatalogService');
 const { migrateConstructionCatalog } = require('./src/constructionCatalogMigration');
 const { migrateConstructionTypes } = require('./src/constructionTypeMigration');
@@ -2323,21 +2325,23 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
               }
               db.get('SELECT id FROM player_update_reports WHERE player_id=? ORDER BY created_at DESC, id DESC LIMIT 1', [s.id], async (reportErr, latestReport) => {
                 if (reportErr) return handleError(res, reportErr);
-                let festival, tradeLinkCounts;
+                let festival, tradeLinkCounts, militia;
                 try {
-                  [festival, tradeLinkCounts] = await Promise.all([
+                  [festival, tradeLinkCounts, militia] = await Promise.all([
                     getSql(db, 'SELECT * FROM player_festivals WHERE player_id=?', [s.id]),
-                    countTradeLinks(db, s.baronnie_id)
+                    countTradeLinks(db, s.baronnie_id),
+                    getSql(db, 'SELECT miliciens FROM players WHERE id=?', [s.id])
                   ]);
                 }
                 catch (error) { return handleError(res, error); }
                 const festivalBonus = festival && festival.update_year === updateStatus.current.year && festival.update_number === updateStatus.current.number ? festival.bonus : 0;
-                const happinessInput = { player: s, inventory: inventaire, buildings, buildingProperties: props, infrastructures, infrastructureProperties: infraList, lord: seig, barony, baronyProperties: baronyProps, festivalBonus };
+                const courtesanBonus = s.type === 'seigneur' && inventaire.fille_de_joie_prevue ? 1 : 0;
+                const happinessInput = { player: s, inventory: inventaire, buildings, buildingProperties: props, infrastructures, infrastructureProperties: infraList, lord: seig, barony, baronyProperties: baronyProps, festivalBonus, courtesanBonus };
                 const { idh, idhDetails } = calculateIDH(happinessInput);
                 const revoltPreview = updateHappinessPreview({ ...happinessInput, player: projectedPlayer, projection: sharedProjection });
               res.json({
                 seigneur: seig,
-                seigneurie: s,
+                seigneurie: { ...s, miliciens: militia?.miliciens || 0 },
                 barony,
                 inventaire,
                 domiciliation,
@@ -2355,6 +2359,7 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
                 buildingProductionBonusDetails: sharedProjection.buildingProductionBonusDetails,
                 idh,
                 idhDetails,
+                courtesanBonus,
                 festival: festival && festival.update_year === updateStatus.current.year && festival.update_number === updateStatus.current.number ? { bonus: festivalBonus, value: festival.value, resources: safeParse(festival.resources_json, {}) } : null,
                 revoltPreview,
                 tradeLinkCounts,
@@ -2563,6 +2568,32 @@ app.get('/api/admin/update_reports', requireAdmin, (req, res) => {
       display_name: [row.seigneur_name, row.barony_name].filter(Boolean).join(' — ') || `Seigneurie ${row.player_id}`
     })));
   });
+});
+
+app.post('/api/seigneurie/soldats_idh', async (req, res) => {
+  if (!req.session.user) return res.status(401).json({ error: 'Non autorisé.' });
+  try {
+    await placeHappinessSoldiers({ dbPath: DATABASE_PATH,
+      actor: { id: req.session.user.id, isAdminActive: !!isAdminActive(req.session.user) },
+      playerId: req.body.seigneurie_id, quantity: req.body.quantity });
+    res.json({ ok: true });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    handleError(res, error);
+  }
+});
+
+app.post('/api/seigneurie/filles_de_joie', async (req, res) => {
+  if (!req.session.user) return res.status(401).json({ error: 'Non autorisé.' });
+  try {
+    await reserveCourtesan({ dbPath: DATABASE_PATH,
+      actor: { id: req.session.user.id, isAdminActive: !!isAdminActive(req.session.user) },
+      playerId: req.body.seigneurie_id, expectedUpdate: req.body.expected_update });
+    res.json({ ok: true });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ code: error.code, error: error.message });
+    handleError(res, error);
+  }
 });
 
 app.post('/api/seigneurie/festival', async (req, res) => {
@@ -2950,20 +2981,16 @@ app.get('/api/spell_targets', (req, res) => {
 
 app.get('/api/grimoire', handleGrimoire('read'));
 app.post('/api/grimoire/learn', handleGrimoire('learn'));
-app.post('/api/grimoire/forget', handleGrimoire('forget'));
 
 function handleGrimoire(action) {
   return (req, res) => {
     if (!req.session.user) return res.status(401).json({ error: 'Non autorisé' });
-    getSeigneurie(req, 'seigneuries.id', (error, player) => {
-      if (error) return handleError(res, error);
-      if (!player) return res.status(404).json({ error: 'Seigneurie introuvable.' });
-      grimoireAction({ dbPath: DATABASE_PATH, playerId: player.id, action, spellIds: req.body?.spell_ids })
-        .then(result => res.json(result))
-        .catch(failure => failure.status
-          ? res.status(failure.status).json({ code: failure.code, error: failure.message })
-          : handleError(res, failure));
-    });
+    grimoireAction({ dbPath: DATABASE_PATH, actor: { id: req.session.user.id, isAdminActive: !!isAdminActive(req.session.user) },
+      playerId: req.query.seigneurie_id ?? req.body?.seigneurie_id, action, spellIds: req.body?.spell_ids })
+      .then(result => res.json(result))
+      .catch(failure => failure.status
+        ? res.status(failure.status).json({ code: failure.code, error: failure.message })
+        : handleError(res, failure));
   };
 }
 
@@ -3596,8 +3623,10 @@ app.post('/api/infrastructure', async (req, res) => {
         consumeResources(transactionDb, player.id, info.costs, error => error ? reject(error) : resolve()));
       await runSql(transactionDb, 'UPDATE players SET infrastructures=? WHERE id=?',
         [JSON.stringify(info.infrastructures), player.id]);
+      const learnedSpells = (info.effects || []).some(effect => effect.type === 'university_magic')
+        ? await grantAdvancedSpells(transactionDb, player.id, quantity) : [];
       const inventaire = await getSql(transactionDb, 'SELECT * FROM inventaire WHERE id=?', [player.inventaire_id]);
-      return { infrastructures: info.infrastructures, inventaire };
+      return { infrastructures: info.infrastructures, inventaire, learnedSpells };
     });
     res.json(result);
   } catch (error) {
@@ -4674,19 +4703,25 @@ async function startServerWhenSchemaReady(attempt = 0) {
     await migrateCharacterMessages(DATABASE_PATH);
     await migrateDomiciliations(DATABASE_PATH);
     await withImmediateTransaction(DATABASE_PATH, async transactionDb => {
+      await migrateCourtesans(transactionDb);
+      await migrateHappinessRewards(transactionDb);
       const spellColumns = await allSql(transactionDb, 'PRAGMA table_info(spells)');
       if (!spellColumns.some(column => column.name === 'learning_costs')) {
         await runSql(transactionDb, 'ALTER TABLE spells ADD COLUMN learning_costs TEXT');
+      }
+      await runSql(transactionDb, 'CREATE TABLE IF NOT EXISTS magic_migrations (id INTEGER PRIMARY KEY)');
+      if (!await getSql(transactionDb, 'SELECT id FROM magic_migrations WHERE id=1')) {
         const universities = await allSql(transactionDb, `SELECT id,effects FROM infrastructure_properties
-          WHERE label='Université' AND player_type='seigneur'`);
+          WHERE TRIM(label) IN ('Université','Universite') AND player_type='seigneur'`);
         for (const university of universities) {
           const effects = safeParse(university.effects, []);
-          if (Array.isArray(effects) && !effects.some(effect => effect.type === 'advanced_spell_max')) {
-            effects.push({ type: 'advanced_spell_max', amount: 1 });
-            await runSql(transactionDb, 'UPDATE infrastructure_properties SET effects=? WHERE id=?',
-              [JSON.stringify(effects), university.id]);
-          }
+          if (!Array.isArray(effects)) continue;
+          const migrated = effects.filter(effect => effect?.type !== 'advanced_spell_max');
+          if (!migrated.some(effect => effect?.type === 'university_magic')) migrated.push({ type: 'university_magic' });
+          await runSql(transactionDb, 'UPDATE infrastructure_properties SET effects=? WHERE id=?',
+            [JSON.stringify(migrated), university.id]);
         }
+        await runSql(transactionDb, 'INSERT INTO magic_migrations VALUES (1)');
       }
       const tradeColumns = await allSql(transactionDb, 'PRAGMA table_info(trade_transactions)');
       if (!tradeColumns.some(column => column.name === 'received_at')) {

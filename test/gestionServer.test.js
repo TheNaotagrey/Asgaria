@@ -557,6 +557,45 @@ test('le serveur valide construction, taxe, période, relevé et confidentialit�
       assert.equal((await get(testDatabase, 'SELECT or_ FROM inventaire WHERE id=1')).or_, 46);
     } finally { await new Promise(resolve => testDatabase.close(resolve)); }
     {
+      const magicDatabase = new sqlite3.Database(path.join(dir, 'asgaria.db'));
+      try {
+        await run(magicDatabase, "UPDATE players SET type='seigneur', population=500, buildings='{}', infrastructures='{}' WHERE id=1");
+        await run(magicDatabase, 'UPDATE inventaire SET filles_de_joie=11, or_=50, points_magique=200, soie=2 WHERE id=1');
+        await run(magicDatabase, `INSERT INTO spells (id,type,label,costs,effects) VALUES
+          (90,'advanced','Sort A','{}','[]'),(91,'advanced','Sort B','{}','[]')`);
+      } finally { await new Promise(resolve => magicDatabase.close(resolve)); }
+      const university = await request(port, 'POST', '/api/infrastructure_properties', {
+        label: 'Université de test', type: 'civil', effects: [{ type: 'university_magic' }], costs: '{"or_":2}'
+      }, adminLogin.cookie);
+      assert.equal(university.status, 200, JSON.stringify(university.data));
+      const bath = await request(port, 'POST', '/api/infrastructure_properties', {
+        label: 'Bain public de test', type: 'civil', costs: '{"filles_de_joie":10}'
+      }, adminLogin.cookie);
+      assert.equal(bath.status, 200, JSON.stringify(bath.data));
+      const builtBath = await request(port, 'POST', '/api/infrastructure', { id: bath.data.id, quantity: 1 }, cookie);
+      assert.equal(builtBath.status, 200, JSON.stringify(builtBath.data));
+      assert.equal(builtBath.data.inventaire.filles_de_joie, 1);
+      assert.equal((await request(port, 'GET', '/api/grimoire?seigneurie_id=2', undefined, cookie)).status, 403);
+      assert.deepEqual((await request(port, 'GET', '/api/grimoire', undefined, cookie)).data, { canLearn: false, learned: [] });
+      const builtUniversity = await request(port, 'POST', '/api/infrastructure', { id: university.data.id, quantity: 1 }, cookie);
+      assert.equal(builtUniversity.status, 200, JSON.stringify(builtUniversity.data));
+      assert.equal(builtUniversity.data.learnedSpells.length, 1);
+      const granted = builtUniversity.data.learnedSpells[0].id;
+      const learned = await request(port, 'POST', '/api/grimoire/learn', { spell_ids: [granted === 90 ? 91 : 90] }, cookie);
+      assert.equal(learned.status, 200, JSON.stringify(learned.data));
+      assert.deepEqual(learned.data, { canLearn: true, learned: [90, 91] });
+      const afterLearning = await request(port, 'GET', '/api/my_seigneurie', undefined, cookie);
+      assert.equal(afterLearning.data.inventaire.or_, 38);
+      assert.equal(afterLearning.data.inventaire.points_magique, 0);
+      assert.equal(afterLearning.data.inventaire.soie, 0);
+      const reserved = await request(port, 'POST', '/api/seigneurie/filles_de_joie',
+        { expected_update: afterLearning.data.updateStatus.current }, cookie);
+      assert.equal(reserved.status, 200, JSON.stringify(reserved.data));
+      const afterReservation = await request(port, 'GET', '/api/my_seigneurie', undefined, cookie);
+      assert.equal(afterReservation.data.idh, afterLearning.data.idh + 1);
+      assert.ok(afterReservation.data.idhDetails.some(detail => detail.label === 'Fille de joie' && detail.amount === 1));
+    }
+    {
       // Complete the deliberately minimal players added by earlier action tests before checking startup.
       const restartFixture = new sqlite3.Database(path.join(dir, 'asgaria.db'));
       try {

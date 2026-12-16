@@ -15,7 +15,8 @@ const { calculateIDH, revoltRisk, resolveRevolt } = require('../src/happinessRul
 const { receiveTrade } = require('../src/tradePersistence');
 const { expireOffers } = require('./auctionHouseService');
 const { domiciliationQuote } = require('./domiciliationService');
-const RULESET_VERSION = '1026-1.5-domiciliations';
+const { drawHappinessReward } = require('./happinessRewardService');
+const RULESET_VERSION = '1026-1.6-idh';
 
 function serviceError(status, code, message) {
   const error = new Error(message);
@@ -136,7 +137,10 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
     }
     let population = arrivalPopulation;
     let famineDeaths = 0;
-    for (const [resource, rawDelta] of Object.entries(projection.production)) {
+    const taxBonus = Number(inventory.prime_taxe_idh) || 0;
+    const production = taxBonus
+      ? { ...projection.production, or_: (projection.production.or_ || 0) + taxBonus } : projection.production;
+    for (const [resource, rawDelta] of Object.entries(production)) {
       if (!inventaireFields.includes(resource)) continue;
       const change = Number(rawDelta) || 0;
       if (!change) continue;
@@ -162,13 +166,18 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
     if (Object.keys(overflow).length) {
       events.push({ type: 'overflow', title: 'Perte par débordement', details: Object.entries(overflow).map(([r, n]) => `${n} ${r}`).join(', ') });
     }
+    if (taxBonus) {
+      events.push({ type: 'idh_tax', title: 'Prime de taxe', details: `+${taxBonus} or issus du dernier bonus d’IDH.` });
+    }
     const festivalBonus = festival && festival.update_year === current.year && festival.update_number === current.number ? festival.bonus : 0;
+    const courtesanBonus = row.type === 'seigneur' && inventory.fille_de_joie_prevue ? 1 : 0;
     const happiness = calculateIDH({ player: { ...row, population }, inventory: state,
-      buildingProperties, infrastructureProperties, lord: lord || {}, barony, baronyProperties, festivalBonus, famineDeaths });
+      buildingProperties, infrastructureProperties, lord: lord || {}, barony, baronyProperties, festivalBonus, courtesanBonus, famineDeaths });
     const risk = revoltRisk(happiness.idh, row);
     const infrastructures = safeParse(row.infrastructures, {});
     const revolt = resolveRevolt({ risk, population, inventory: state, infrastructures, properties: infrastructureProperties, player: row, buildingProperties, baronyProperties, random });
     if (festival) events.push({ type: 'festival', title: 'Fête populaire', details: `Bonus de +${festivalBonus} IDH utilisé pour cette mise à jour, puis expiré.`, bonus: festivalBonus, resources: safeParse(festival.resources_json, {}) });
+    if (courtesanBonus) events.push({ type: 'fille_de_joie', title: 'Fille de joie', details: 'Bonus de +1 IDH appliqué pour cette mise à jour.', bonus: courtesanBonus });
     if (revolt.occurred) {
       population = Math.max(0, population - revolt.losses.civilians - revolt.losses.soldiers);
       state.esclaves -= revolt.losses.slaves;
@@ -180,6 +189,22 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
       : revolt.reason === 'protected' ? 'Aucune révolte : la protection débutante est active.'
         : revolt.chance ? `${revolt.chance}% de risque, tirage ${revolt.roll}/100 : aucune révolte.` : 'Aucun risque de révolte pour cette mise à jour.';
     events.push({ type: 'revolt', title: revolt.occurred ? 'Révolte' : 'Révolte : aucune', details: `IDH ${happiness.idh}. ${revoltDetails}`, ...revolt });
+    const happinessReward = row.type === 'seigneur' ? drawHappinessReward(happiness.idh, random) : null;
+    if (happinessReward) {
+      const { chance, roll, kind } = happinessReward;
+      events.push({ ...happinessReward, type: 'idh_reward', title: kind ? 'Bonus d’IDH obtenu' : 'Bonus d’IDH : aucun',
+        details: `IDH ${happiness.idh} · ${chance}% de chance · tirage ${roll}/100. ${happinessReward.message || 'Aucune récompense ce mois-ci.'}` });
+      if (kind === 'population') {
+        population += happinessReward.population;
+        if (!Number.isSafeInteger(population)) throw serviceError(400, 'population_overflow', 'La population résultante est trop élevée.');
+        await runSql(database, 'UPDATE players SET miliciens=miliciens+? WHERE id=?', [happinessReward.militia, row.id]);
+      } else if (kind === 'soldiers') {
+        await runSql(database, 'UPDATE inventaire SET soldats_idh_en_reserve=soldats_idh_en_reserve+? WHERE id=?', [happinessReward.soldiers, inventory.id]);
+      }
+    }
+    if (taxBonus || happinessReward?.kind === 'tax') {
+      await runSql(database, 'UPDATE inventaire SET prime_taxe_idh=? WHERE id=?', [happinessReward?.gold || 0, inventory.id]);
+    }
     // Destruction can shrink storage: use the surviving infrastructure for overflow and deliveries.
     const afterProjection = calculateProjection({ player: { ...row, population }, inventory: state,
       buildings: row.buildings, infrastructures, buildingProperties, infrastructureProperties, baronyProperties });
@@ -202,6 +227,7 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
         JSON.stringify(resetMonthlyUses(row.buildings, buildingProperties)),
         JSON.stringify(renewedInfrastructures), row.id]);
     await runSql(database, 'DELETE FROM player_festivals WHERE player_id=?', [row.id]);
+    if (inventory.fille_de_joie_prevue) await runSql(database, 'UPDATE inventaire SET fille_de_joie_prevue=0 WHERE id=?', [inventory.id]);
     await runSql(database, 'UPDATE seigneuries_info SET spells_cast=0 WHERE player_id=?', [row.id]);
     const delivery = await receiveTrade(database, row.id, next, afterProjection.capacities, state, now);
     if (Object.keys(delivery.overflow).length) {
@@ -213,10 +239,10 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
       population: after.population - before.population,
       domiciliation,
       inventory: Object.fromEntries(inventaireFields.map(field => [field, after.inventory[field] - before.inventory[field]])),
-      production: projection.production,
-      tax: projection.tax,
+      production,
+      tax: taxBonus ? { ...projection.tax, or_: projection.tax.or_ + taxBonus } : projection.tax,
       consumption: projection.consumption,
-      happiness: { ...happiness, festivalBonus, famineDeaths },
+      happiness: { ...happiness, festivalBonus, courtesanBonus, famineDeaths, reward: happinessReward },
       revolt,
       received: delivery.received,
       auctionReturns,

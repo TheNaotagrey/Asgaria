@@ -4,6 +4,7 @@ const basicResources = [
   ['vivres', 'Vivres'], ['architectes', 'Architectes'], ['charpentiers', 'Charpentiers'],
   ['maitres_oeuvre', "Maîtres d'œuvre"], ['maitre_espions', 'Maîtres espions'],
   ['points_magique', 'Points magiques'],
+  ['filles_de_joie', 'Filles de joie'],
 ];
 
 const luxuryResources = [
@@ -411,23 +412,26 @@ function renderUpdatePanel(updateStatus, inventory = {}, production = {}) {
   if (!container || !updateStatus) return;
   const blockers = Array.isArray(updateStatus.blockers) ? updateStatus.blockers : [];
   const previewWasOpen = container.querySelector('.update-preview')?.open || false;
-  const festivalWasOpen = container.querySelector('details.festival-panel')?.open || false;
+  const festivalWasOpen = container.querySelector('#festivalOrganizer')?.open || false;
   const festivalDraft = container.querySelector('#festivalForm')
     ? Object.fromEntries(Object.keys(HappinessRules.festivalValues).map(key => [key, container.querySelector(`#festivalForm [name="${key}"]`).value])) : null;
   const previewRows = renderUpdatePreview(inventory, production, gameState.capacities, gameState.s?.population, gameState.domiciliation);
+  const happinessChance = gameState.s?.type === 'seigneur' ? HappinessRules.happinessRewardChance(gameState.revoltPreview?.idh) : 0;
   container.innerHTML = `
     <div class="update-panel-card">
       <h2 class="update-panel-value">Mise à jour : ${escapeHtml(formatUpdateStatusLabel(updateStatus.current) || updateStatus.currentLabel || '—')}</h2>
       <div class="update-next-period"><span>Prochaine mise à jour</span><strong>${escapeHtml(formatUpdateStatusLabel(updateStatus.next) || updateStatus.nextLabel || '—')}</strong></div>
       ${renderDomiciliationMetrics()}
-      ${gameState.revoltPreview ? `<p class="revolt-preview ${gameState.revoltPreview.chance ? 'revolt-warning' : 'revolt-safe'}" aria-live="polite"><strong>Risque de révolte : ${escapeHtml(gameState.revoltPreview.chance)}%</strong> · IDH prévu ${escapeHtml(gameState.revoltPreview.idh)}.${gameState.revoltPreview.reason === 'protected' ? ' Protection débutante active.' : gameState.revoltPreview.chance ? ' Consultez les conséquences dans la prévision.' : ''}</p>` : ''}
+      ${happinessChance ? `<p>Chance de bonus d’IDH à la prochaine mise à jour : <strong>${happinessChance} %</strong>.</p>` : ''}
+      ${inventory.prime_taxe_idh ? `<p>Prime à la prochaine perception de taxes : <strong>+${escapeHtml(inventory.prime_taxe_idh)} or</strong>.</p>` : ''}
+      ${gameState.revoltPreview ? `<div class="revolt-preview ${gameState.revoltPreview.chance ? 'revolt-warning' : 'revolt-safe'}" aria-live="polite"><strong>Risque de révolte : ${escapeHtml(gameState.revoltPreview.chance)}%</strong> · IDH prévu ${renderProjectedIDH(gameState.revoltPreview)}.${gameState.revoltPreview.reason === 'protected' ? ' Protection débutante active.' : gameState.revoltPreview.chance ? ' Consultez les conséquences dans la prévision.' : ''}</div>` : ''}
       ${blockers.length ? `<section class="update-blockers" aria-live="polite"><strong>Blocages à résoudre</strong><ul>${blockers.map(blocker => `<li>${escapeHtml(blocker.message || 'Mise à jour indisponible.')}</li>`).join('')}</ul></section>` : updateStatus.canAdvance ? '<p class="update-ready">Aucun blocage détecté. La mise à jour est disponible.</p>' : `<p class="update-blockers update-date-note">La prochaine période sera disponible à partir du ${escapeHtml(updateStatus.unlockLabel || 'la date indiquée par les organisateurs')}.</p>`}
       <div class="update-panel-actions">
         <button id="advanceUpdateBtn" class="control-btn"${updateStatus.canAdvance && !updateAdvancePending && !taxSavePending ? '' : ' disabled'}>Passer à la prochaine mise à jour</button>
         ${latestUpdateReportId ? '<button id="latestUpdateReportBtn" class="control-btn secondary">Voir le dernier relevé</button>' : ''}
       </div>
       ${taxSavePending ? '<p class="update-preview-note" role="status">Enregistrement de la taxe…</p>' : ''}
-      ${renderFestivalPanel()}
+      ${renderTemporaryBonuses()}
       <details class="update-preview"${previewWasOpen ? ' open' : ''}>
         <summary>Prévision</summary>
         <div class="update-preview-content">
@@ -446,12 +450,13 @@ function renderUpdatePanel(updateStatus, inventory = {}, production = {}) {
   if (reportBtn) reportBtn.addEventListener('click', openLatestUpdateReport);
   initDomiciliationControls(container);
   initFestivalForm();
+  container.querySelector('#reserveCourtesan')?.addEventListener('click', reserveCourtesan);
   const festivalForm = container.querySelector('#festivalForm');
   if (festivalDraft && festivalForm) {
     Object.entries(festivalDraft).forEach(([key, value]) => { festivalForm.elements[key].value = value; });
     festivalForm.dispatchEvent(new Event('input'));
   }
-  const festivalDetails = container.querySelector('details.festival-panel');
+  const festivalDetails = container.querySelector('#festivalOrganizer');
   if (festivalDetails) festivalDetails.open = festivalWasOpen;
 }
 
@@ -493,14 +498,65 @@ function previewTaxRate(rate) {
     inventory: gameState.inv, infrastructures: gameState.infrastructures,
     buildingProperties: Object.values(gameState.bpMap), infrastructureProperties: Object.values(gameState.ipMap), lord: gameState.lord, barony: gameState.barony,
     baronyProperties: gameState.effectProperties || gameState.baronyProps, festivalBonus: gameState.festival?.bonus || 0,
+    courtesanBonus: gameState.courtesanBonus,
     projection: { production: gameState.production, capacities: gameState.capacities } });
+  const populationHappiness = document.getElementById('populationHappiness');
+  if (populationHappiness) {
+    populationHappiness.innerHTML = renderProjectedIDH(gameState.revoltPreview);
+  }
   renderUpdatePanel(gameState.updateStatus, gameState.inv, gameState.production);
 }
 
-function renderFestivalPanel() {
+function renderProjectedIDH({ idh = 0, idhDetails = [] }) {
+  const tone = idh < 5 ? 'prod-negative' : idh >= 10 ? 'prod-positive' : '';
+  const value = escapeHtml(idh);
+  if (!idhDetails.length) return `<span class="${tone}">${value}</span>`;
+  const rows = idhDetails.map(({ label, amount }) =>
+    `<tr><td>${formatDetailLabel(label)}</td><td>${spanAmount(amount)}</td></tr>`).join('');
+  return `<span class="tooltip ${tone}" tabindex="0" aria-label="Détail de l’IDH prévu à la prochaine mise à jour">${value}<table class="tooltip-table">${rows}</table></span>`;
+}
+
+function renderTemporaryBonuses() {
   if ((gameState.s?.type || 'seigneur') !== 'seigneur') return '';
-  if (gameState.festival) return `<section class="festival-panel"><h3>Fête populaire prévue</h3><p>Bonus de <strong>+${escapeHtml(gameState.festival.bonus)} IDH</strong> pour la prochaine mise à jour uniquement. Les ressources ont été dépensées.</p></section>`;
-  return `<details class="festival-panel"><summary>Organiser une fête populaire</summary>
+  const stock = Number(gameState.inv.filles_de_joie) || 0;
+  const bonuses = [gameState.festival
+    ? `<li>Fête populaire prévue <strong>+${escapeHtml(gameState.festival.bonus)} IDH</strong></li>`
+    : `<li>${renderFestivalForm()}</li>`];
+  if (gameState.courtesanBonus) {
+    bonuses.push('<li>Fille de joie prévue <strong>+1 IDH</strong></li>');
+  } else if (stock) {
+    bonuses.push(`<li><button type="button" id="reserveCourtesan" class="control-btn">Utiliser une fille de joie</button>
+      <span>${stock} en réserve · +1 IDH</span><div class="prod-negative" role="alert"></div></li>`);
+  }
+  return `<section class="temporary-bonuses" aria-labelledby="temporaryBonusesTitle">
+    <h3 id="temporaryBonusesTitle">Bonus ponctuels</h3>
+    <ul>${bonuses.join('')}</ul>
+    ${gameState.festival || gameState.courtesanBonus ? '<p>Appliqués à la prochaine mise à jour.</p>' : ''}
+  </section>`;
+}
+
+async function reserveCourtesan(event) {
+  const button = event.currentTarget;
+  const context = currentSeigneurieId;
+  const loadVersion = gestionLoadVersion;
+  button.disabled = true;
+  const body = { expected_update: gameState.updateStatus.current };
+  if (gameState.isAdmin && context) body.seigneurie_id = context;
+  try {
+    const response = await fetch('/api/seigneurie/filles_de_joie', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Impossible d’utiliser une fille de joie.');
+    if (loadVersion === gestionLoadVersion) await loadAndRender(context);
+  } catch (error) {
+    if (button.isConnected) button.parentElement.querySelector('[role="alert"]').textContent = error.message;
+  } finally {
+    if (button.isConnected) button.disabled = false;
+  }
+}
+
+function renderFestivalForm() {
+  return `<details id="festivalOrganizer"><summary>Organiser une fête populaire</summary>
     <p>Choisissez les ressources à dépenser maintenant. Le bonus de 0 à 3 IDH sera utilisé une seule fois, à la prochaine mise à jour.</p>
     <form id="festivalForm"><div class="festival-fields">${Object.keys(HappinessRules.festivalValues).map(key => `<label>${escapeHtml(resourceLabels[key] || key)}<input type="number" name="${key}" min="0" max="${Number(gameState.inv[key]) || 0}" step="1" value="0"><small>Disponible : ${Number(gameState.inv[key]) || 0}</small></label>`).join('')}</div>
     <p id="festivalQuote" aria-live="polite"></p><p id="festivalError" class="prod-negative" role="alert"></p><button type="submit" class="control-btn" disabled>Dépenser et organiser la fête</button></form></details>`;
@@ -520,6 +576,7 @@ function initFestivalForm() {
       player: gameState.s, inventory: remaining, infrastructures: gameState.infrastructures,
       buildingProperties: Object.values(gameState.bpMap), infrastructureProperties: Object.values(gameState.ipMap), lord: gameState.lord, barony: gameState.barony,
       baronyProperties: gameState.effectProperties || gameState.baronyProps, festivalBonus: quote.bonus,
+      courtesanBonus: gameState.courtesanBonus,
       projection: { production: gameState.production, capacities: gameState.capacities }
     }) : null;
     form.querySelector('#festivalQuote').textContent = `Valeur : ${quote.value} points. Bonus : +${quote.bonus} IDH. Seuils à dépasser : ${quote.thresholds.join(', ')}.${risk ? ` Risque après fête : ${risk.chance}%.` : ''}`;
@@ -671,7 +728,7 @@ async function renderInfluencePanel(version) {
 async function loadAndRender(seigneurieId) {
   const influenceWasOpen = (seigneurieId == null || Number(seigneurieId) === Number(currentSeigneurieId)) && document.getElementById('influenceSection')?.open;
   const previewWasOpen = document.querySelector('#playerUpdatePanel .update-preview')?.open || false;
-  const festivalWasOpen = (seigneurieId || null) === currentSeigneurieId && document.querySelector('details.festival-panel')?.open;
+  const festivalWasOpen = (seigneurieId || null) === currentSeigneurieId && document.querySelector('#festivalOrganizer')?.open;
   const festivalForm = (seigneurieId || null) === currentSeigneurieId && document.querySelector('#festivalForm');
   const festivalDraft = festivalForm ? Object.fromEntries(Object.keys(HappinessRules.festivalValues).map(key => [key, festivalForm.elements[key].value])) : null;
   const loadVersion = ++gestionLoadVersion;
@@ -726,23 +783,6 @@ async function loadAndRender(seigneurieId) {
     const inv = data.inventaire || {};
     const barony = data.barony || {};
     const seigneur = data.seigneur || {};
-    const idh = data.idh || 0;
-    const idhDetails = data.idhDetails || [];
-    let idhClass = '';
-    if (idh < 5) {
-      idhClass = 'prod-negative';
-    } else if (idh >= 10) {
-      idhClass = 'prod-positive';
-    }
-    let idhHtml;
-    if (idhDetails.length) {
-      const rows = idhDetails
-        .map(d => `<tr><td>${formatDetailLabel(d.label)}</td><td>${spanAmount(d.amount)}</td></tr>`)
-        .join('');
-      idhHtml = `<span class="tooltip ${idhClass}">${idh}<table class="tooltip-table">${rows}</table></span>`;
-    } else {
-      idhHtml = `<span class="${idhClass}">${idh}</span>`;
-    }
     const production = data.production || {};
     const productionDetails = data.productionDetails || {};
     const baronyProps = data.baronyProps || {};
@@ -805,7 +845,7 @@ async function loadAndRender(seigneurieId) {
     gameState.domiciliation = data.domiciliation;
     gameState.effectProperties = data.playerEffectProperties || baronyProps;
     Object.assign(gameState, { lord: data.seigneur || {}, barony: data.barony,
-      festival: data.festival || null, revoltPreview: data.revoltPreview || null });
+      festival: data.festival || null, courtesanBonus: data.courtesanBonus || 0, revoltPreview: data.revoltPreview || null });
     await renderTradeRoutes(barony.id);
 
     const summary = document.getElementById('summary');
@@ -879,7 +919,7 @@ async function loadAndRender(seigneurieId) {
       Object.entries(festivalDraft).forEach(([key, value]) => { nextFestivalForm.elements[key].value = value; });
       nextFestivalForm.dispatchEvent(new Event('input'));
     }
-    const nextFestivalDetails = document.querySelector('details.festival-panel');
+    const nextFestivalDetails = document.querySelector('#festivalOrganizer');
     if (nextFestivalDetails && festivalWasOpen) nextFestivalDetails.open = true;
 
 
@@ -913,7 +953,7 @@ async function loadAndRender(seigneurieId) {
         ${beginnerProtection ? '<tr class="beginner-protection"><td>Protection débutante</td><td>Active (jusqu’à 120 habitants)</td></tr>' : ''}
         <tr><td>Population employée</td><td>${employedHtml}</td></tr>
         <tr><td>Esclaves</td><td>${slaveField}</td></tr>
-        <tr><td>IDH</td><td>${idhHtml}</td></tr>
+        <tr><td>IDH prévu</td><td id="populationHappiness">${renderProjectedIDH(gameState.revoltPreview || data)}</td></tr>
         <tr><td>Religion</td><td>${relField}</td></tr>
         <tr><td>Culture</td><td>${cultField}</td></tr>
         <tr><td>Taxes (écus)</td><td><select id="taxRate">${taxOptions}</select></td></tr>
@@ -1015,6 +1055,7 @@ async function loadAndRender(seigneurieId) {
     }
 
     renderDomiciliationRecruitment();
+    renderHappinessSoldiers(ostPanel);
 
     if(isAdmin){
       document.querySelectorAll('.resource-input').forEach(inp => {
@@ -1038,7 +1079,7 @@ async function loadAndRender(seigneurieId) {
           const [spellsRes, targetsRes, grimoireRes] = await Promise.all([
             fetch('/api/spells'),
             fetch(`/api/spell_targets${targetQuery}`),
-            fetch(`/api/grimoire${targetQuery}`)
+            fetch(`/api/grimoire${isAdmin ? targetQuery : ''}`)
           ]);
           const spells = spellsRes.ok ? await spellsRes.json() : [];
           const targetData = targetsRes.ok ? await targetsRes.json() : { targets: [] };
@@ -1414,7 +1455,12 @@ async function handleBuildingActivationChange(e) {
 
 async function handleInfraTableClick(e, building = false) {
   if (e.target.classList.contains('infra-build-btn')) {
-    const id = e.target.dataset.id;
+    const button = e.target;
+    if (button.disabled) return;
+    button.disabled = true;
+    const id = button.dataset.id;
+    const context = currentSeigneurieId;
+    const loadVersion = gestionLoadVersion;
     console.log('[infra] Bouton de construction infrastructure cliqué pour', id);
     try {
       const payload = { id, quantity: 1 };
@@ -1426,7 +1472,10 @@ async function handleInfraTableClick(e, building = false) {
       });
       console.log('[infra] Réponse du serveur', resp.status);
       if (resp.ok) {
-        await loadAndRender(currentSeigneurieId);
+        const result = await resp.json();
+        if (loadVersion !== gestionLoadVersion) return;
+        await loadAndRender(context);
+        if (currentSeigneurieId === context && result.learnedSpells?.length) showUniversitySpells(result.learnedSpells);
       } else {
         const msg = await readApiError(resp, 'Construction de l’infrastructure impossible.');
         console.warn('[infra] Construction refusée', resp.status, msg);
@@ -1435,6 +1484,8 @@ async function handleInfraTableClick(e, building = false) {
     } catch (err) {
       console.error('[infra] Erreur réseau lors de la construction', err);
       alert(`Erreur réseau lors de la construction : ${err.message || 'serveur injoignable'}. Vérifiez votre connexion puis réessayez.`);
+    } finally {
+      if (button.isConnected) button.disabled = false;
     }
   } else if (e.target.classList.contains('instant-btn')) {
     const id = e.target.dataset.id;
@@ -1936,8 +1987,10 @@ function formatEffectText(e) {
       return `Réduc. sort avancé +${e.amount}%`;
     case 'spell_range':
       return `Portée sort +${e.amount}`;
+    case 'university_magic':
+      return 'Sort avancé aléatoire à la construction et accès à l’apprentissage';
     case 'advanced_spell_max':
-      return `Places de sorts avancés +${e.amount}`;
+      return 'Ancien réglage du grimoire';
     case 'spell_max_per_month':
       return `Sorts max +${e.amount}/mois`;
     case 'variable_production':
@@ -2031,38 +2084,37 @@ function renderSpellInfo() {
   </table>`;
 }
 
+function showUniversitySpells(spells) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'popup';
+  dialog.setAttribute('aria-labelledby', 'universitySpellsTitle');
+  dialog.innerHTML = `<h2 id="universitySpellsTitle">${spells.length === 1 ? 'Sort avancé appris' : 'Sorts avancés appris'}</h2>
+    <p>${spells.map(spell => escapeHtml(spell.label)).join('<br>')}</p>
+    <form method="dialog"><button class="control-btn">Fermer</button></form>`;
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
 function renderSpells(spells, grimoire) {
   currentSpells = spells;
   const container = document.getElementById('spellList');
   if (!container) return;
   const playerId = currentSeigneurieId;
   const learned = new Set(grimoire?.learned);
-  const excess = Math.max(0, learned.size - (grimoire?.capacity || 0));
   const row = s => {
-    let baseCosts = {};
-    try {
-      const costs = JSON.parse(s.costs || '{}');
-      const discount = (s.type === 'base' ? gameState.basicSpellDiscount : gameState.advancedSpellDiscount) || 0;
-      baseCosts = Object.fromEntries(Object.entries(costs).map(([r,a]) => [r, Math.round(a * (100 - discount) / 100)]));
-    } catch {}
-    let costStr = formatCosts(baseCosts);
-    const effStr = escapeHtml(s.description || '');
+    const variable = variableSpellEffect(s);
+    const costStr = renderSpellCost(s, variable, 0);
+    const effStr = renderSpellDescription(s, variable);
     let qtyField = '';
-    let varEff = null;
-    try {
-      const effs = JSON.parse(s.effects || '[]');
-      varEff = effs.find(e => e.type === 'variable_production');
-    } catch {}
-    if (varEff) {
-      const baseStr = JSON.stringify(baseCosts).replace(/"/g, '&quot;');
-      costStr = `<span class="spell-cost" data-id="${s.id}" data-base='${baseStr}' data-ratio="${varEff.ratio || 1}">${costStr}</span>`;
+    if (variable) {
       const signed = s.type === 'base';
-      const bounds = varEff.max ? `max="${varEff.max}" ${signed ? `min="-${varEff.max}"` : ''}` : '';
+      const bounds = variable.max ? `max="${variable.max}" ${signed ? `min="-${variable.max}"` : ''}` : '';
       qtyField = `<input type="number" class="spell-qty" data-id="${s.id}" ${bounds} ${signed ? '' : 'min="1"'}
         aria-label="Quantité pour ${escapeHtml(s.label)}" title="${signed ? 'Une valeur négative retire des ressources à la cible.' : 'Quantité produite'}">`;
     }
-    return `<tr><td>${escapeHtml(s.label)}</td><td>${costStr}</td><td>${effStr}</td><td>${qtyField}</td>
-      <td><button class="cast-spell" data-id="${s.id}" ${s.type === 'advanced' && excess ? 'disabled' : ''}>Lancer</button></td></tr>`;
+    return `<tr><td>${escapeHtml(s.label)}</td><td class="spell-cost" data-id="${s.id}">${costStr}</td><td>${effStr}</td><td>${qtyField}</td>
+      <td><button class="cast-spell" data-id="${s.id}">Lancer</button></td></tr>`;
   };
   const targetOptions = spellTargets.map(target => {
     const isOrigin = Number(target.seigneurie_id) === Number(gameState.s && gameState.s.id);
@@ -2080,7 +2132,7 @@ function renderSpells(spells, grimoire) {
   container.innerHTML = `${targetControl}
     <section aria-labelledby="baseSpellsTitle"><h2 id="baseSpellsTitle">Sorts de base</h2>${spellTable(base.map(row).join(''))}</section>
     <section id="grimoireSection" aria-labelledby="advancedSpellsTitle"><h2 id="advancedSpellsTitle">Sorts avancés</h2></section>`;
-  renderGrimoire(container.querySelector('#grimoireSection'), advanced, grimoire, spellTable, row, learned, excess);
+  renderGrimoire(container.querySelector('#grimoireSection'), advanced, grimoire, spellTable, row, learned);
   container.querySelectorAll('button.cast-spell').forEach(btn => {
     btn.disabled ||= !targetOptions;
     btn.addEventListener('click', () => { if (currentSeigneurieId === playerId) castSpell(btn.dataset.id); });
@@ -2090,7 +2142,7 @@ function renderSpells(spells, grimoire) {
   });
 }
 
-function renderGrimoire(section, catalog, grimoire, spellTable, row, learned, excess) {
+function renderGrimoire(section, catalog, grimoire, spellTable, row, learned) {
   if (!grimoire) {
     section.insertAdjacentHTML('beforeend', '<p>Le grimoire est temporairement indisponible.</p>');
     return;
@@ -2100,37 +2152,29 @@ function renderGrimoire(section, catalog, grimoire, spellTable, row, learned, ex
     ? spellTable(known.map(row).join(''))
     : '<p>Aucun sort avancé appris.</p>');
   const available = catalog.filter(spell => !learned.has(spell.id));
-  if (!excess && (learned.size >= grimoire.capacity || !available.length)) return;
+  if (!available.length) return;
+  if (!grimoire.canLearn) {
+    section.insertAdjacentHTML('beforeend', '<p>Construisez une université pour apprendre de nouveaux sorts avancés.</p>');
+    return;
+  }
 
   const form = document.createElement('form');
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   const submit = document.createElement('button');
   submit.type = 'submit';
-  let selection;
-  if (excess) {
-    form.innerHTML = `<fieldset><legend>Choisissez ${excess} sort(s) à oublier</legend>
-      ${known.map(spell => `<label><input type="checkbox" value="${spell.id}"> ${escapeHtml(spell.label)}</label><br>`).join('')}
-      </fieldset>`;
-    submit.textContent = 'Confirmer les oublis';
-    selection = () => Array.from(form.querySelectorAll('input:checked'), input => Number(input.value));
-    form.addEventListener('change', () => { submit.disabled = selection().length !== excess; });
-    submit.disabled = true;
-  } else {
-    const select = document.createElement('select');
-    select.id = 'spellToLearn';
-    for (const spell of available) {
-      const cost = formatCosts(safeParse(spell.learning_costs, {})) || 'gratuit';
-      select.add(new Option(`${spell.label} — ${cost}`, spell.id));
-    }
-    const label = document.createElement('label');
-    label.htmlFor = select.id;
-    label.textContent = 'Sort à apprendre ';
-    form.append(label, select);
-    selection = () => [Number(select.value)];
-    submit.textContent = 'Apprendre le sort';
+  submit.className = 'control-btn';
+  const select = document.createElement('select');
+  select.id = 'spellToLearn';
+  for (const spell of available) {
+    const cost = formatCosts(GameRules.spellLearningCosts(safeParse(spell.learning_costs, {}) || {}));
+    select.add(new Option(`${spell.label} — ${cost}`, spell.id));
   }
-  form.append(submit, status);
+  const label = document.createElement('label');
+  label.htmlFor = select.id;
+  label.textContent = 'Sort à apprendre ';
+  submit.textContent = 'Apprendre le sort';
+  form.append(label, select, submit, status);
   section.append(form);
   const playerId = currentSeigneurieId;
   form.addEventListener('submit', async event => {
@@ -2138,10 +2182,12 @@ function renderGrimoire(section, catalog, grimoire, spellTable, row, learned, ex
     if (currentSeigneurieId !== playerId) return;
     submit.disabled = true;
     try {
-      const response = await fetch(`/api/grimoire/${excess ? 'forget' : 'learn'}`, {
+      const body = { spell_ids: [Number(select.value)] };
+      if (gameState.isAdmin && playerId) body.seigneurie_id = playerId;
+      const response = await fetch('/api/grimoire/learn', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ seigneurie_id: playerId, spell_ids: selection() })
+        body: JSON.stringify(body)
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
@@ -2157,19 +2203,58 @@ function formatCosts(costs) {
   return Object.entries(costs).map(([r, a]) => `${a} ${resourceLabels[r] || r}`).join(', ');
 }
 
+function spellDiscount(spell) {
+  return (spell.type === 'base' ? gameState.basicSpellDiscount : gameState.advancedSpellDiscount) || 0;
+}
+
+function variableSpellEffect(spell) {
+  const effects = safeParse(spell.effects, []);
+  return Array.isArray(effects) ? effects.find(effect => effect?.type === 'variable_production') : undefined;
+}
+
+function spellDiscountModifiers(spell) {
+  const details = (spell.type === 'base' ? gameState.basicSpellDiscountDetails : gameState.advancedSpellDiscountDetails) || [];
+  const sources = details.filter(detail => detail.label !== 'Base' && detail.amount);
+  return sources.length ? sources.map(detail => ({ label: detail.label, value: `${detail.amount} %` }))
+    : [{ label: 'Modificateur du coût', value: `${spellDiscount(spell)} %` }];
+}
+
+function renderSpellCost(spell, variable, amount) {
+  const configured = safeParse(spell.costs, {}) || {};
+  const base = GameRules.spellCastQuote(configured, variable, amount, 0).costs;
+  const { costs } = GameRules.spellCastQuote(configured, variable, amount, spellDiscount(spell));
+  if (!Object.keys(costs).length) return variable ? 'Choisir une quantité' : '—';
+  return Object.entries(costs).map(([resource, quantity]) => {
+    const unit = resourceLabels[resource] || resource;
+    const value = `${quantity} ${unit}`;
+    return renderModifiedValue(value, `${base[resource]} ${unit}`,
+      quantity === base[resource] ? [] : spellDiscountModifiers(spell));
+  }).join(', ');
+}
+
+function renderSpellDescription(spell, variable) {
+  const description = spell.description || '';
+  if (!variable) return escapeHtml(description);
+  const factor = GameRules.spellDiscountFactor(spellDiscount(spell));
+  const formatRate = ratio => Number(ratio).toLocaleString('fr-CA', { maximumSignificantDigits: 6 });
+  const ratio = variable.ratio || 1;
+  const unit = resourceLabels[variable.resource] || variable.resource;
+  const base = `${formatRate(ratio)} ${unit}/PM`;
+  const rate = factor ? `${formatRate(ratio / factor)} ${unit}/PM` : 'Aucun coût variable en PM';
+  const value = renderModifiedValue(rate, base, rate === base ? [] : spellDiscountModifiers(spell));
+  const sign = spell.type === 'base' ? '± ' : '+ ';
+  const max = variable.max ? ` (maximum ${escapeHtml(variable.max)})` : '';
+  const note = description.replace(/^\s*(?:\+\s*(?:ou\s*[-–]\s*)?|±\s*)?[\d.,]+\s+[^/\n]+\/\s*PM\b\s*(?:\(max[^)]*\))?\s*/i, '');
+  return `${factor ? sign : ''}${value}${max}${note ? ` · ${escapeHtml(note)}` : ''}`;
+}
+
 function updateSpellCost(id) {
-  const span = document.querySelector(`span.spell-cost[data-id="${id}"]`);
+  const cell = document.querySelector(`.spell-cost[data-id="${id}"]`);
   const input = document.querySelector(`input.spell-qty[data-id="${id}"]`);
-  if (!span || !input) return;
-  const baseCosts = JSON.parse(span.dataset.base || '{}');
-  const ratio = parseFloat(span.dataset.ratio) || 1;
-  const amount = parseInt(input.value, 10) || 0;
   const spell = currentSpells.find(spell => String(spell.id) === String(id));
-  const discount = (spell?.type === 'base' ? gameState.basicSpellDiscount : gameState.advancedSpellDiscount) || 0;
-  const magnitude = Math.min(Math.abs(amount), Number(input.max) || Infinity);
-  const pmCost = (baseCosts.points_magique || 0) + Math.ceil((magnitude / ratio) * (100 - discount) / 100);
-  const newCosts = { ...baseCosts, points_magique: pmCost };
-  span.textContent = formatCosts(newCosts);
+  if (!cell || !input || !spell) return;
+  const variable = variableSpellEffect(spell);
+  cell.innerHTML = renderSpellCost(spell, variable, parseInt(input.value, 10) || 0);
 }
 
 function formatEffectSummary(e, amount, luxuryName) {
@@ -3397,7 +3482,7 @@ function renderModifiedValue(value, base, modifiers) {
   if (!modifiers.length) return escapeHtml(value);
   const rows = [{ label: 'Base', value: base }, ...modifiers].map(({ label, value }) =>
     `<tr><td>${escapeHtml(formatDetailLabel(label))}</td><td>${escapeHtml(value)}</td></tr>`).join('');
-  return `<span class="tooltip" tabindex="0"><strong>${escapeHtml(value)}</strong><table class="tooltip-table">${rows}</table></span>`;
+  return `<span class="tooltip" tabindex="0">${escapeHtml(value)}<table class="tooltip-table">${rows}</table></span>`;
 }
 
 function renderConstructionMaximum(property, barony, maximum, populationLimit, effects) {
@@ -3436,6 +3521,44 @@ function renderDomiciliationMetrics() {
     <div><dt>${q.automatic ? 'Habitants par carte' : 'Miliciens par carte'}</dt><dd><span class="tooltip" tabindex="0" aria-label="Détail du rendement par carte">${q.perCard}<table class="tooltip-table">${tooltipRows}</table></span></dd></div>
     <div><dt>Gain de population</dt><dd><span class="tooltip" tabindex="0" aria-label="Détail du gain de population">+${q.automatic ? q.populationGain : 0}<table class="tooltip-table"><tr><td>${q.automatic ? `${q.cards} cartes × ${q.perCard} habitants. Les nouveaux habitants consomment des vivres dès leur arrivée.` : 'Recrutement volontaire dans l’onglet Ost. Les cartes sont conservées à la mise à jour.'}</td></tr></table></span></dd></div>
   </dl><p class="domiciliation-status" role="status" hidden></p>`;
+}
+
+function renderHappinessSoldiers(ost) {
+  if (!ost) return;
+  ost.querySelector('#happinessSoldiers')?.remove();
+  if (gameState.s.type !== 'seigneur') return;
+  const reserve = Number(gameState.inv.soldats_idh_en_reserve) || 0;
+  const militia = Number(gameState.s.miliciens) || 0;
+  if (!reserve && !militia) return;
+  const section = document.createElement('section');
+  section.id = 'happinessSoldiers';
+  section.className = 'domiciliation-recruitment';
+  section.innerHTML = `<p>Miliciens : <strong>${militia}</strong></p>${reserve ? `<h2>Soldats gratuits</h2><p>${reserve} soldats à placer.</p>
+    <form><label>Soldats à placer <input name="quantity" type="number" min="1" max="${reserve}" step="1" value="1" required></label>
+    <button type="submit" class="control-btn">Placer les soldats</button><p class="prod-negative" role="alert"></p></form>` : ''}`;
+  ost.appendChild(section);
+  section.querySelector('form')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button');
+    if (button.disabled) return;
+    button.disabled = true;
+    const context = currentSeigneurieId;
+    const loadVersion = gestionLoadVersion;
+    const body = { quantity: form.elements.quantity.valueAsNumber };
+    if (gameState.isAdmin && context) body.seigneurie_id = context;
+    try {
+      const response = await fetch('/api/seigneurie/soldats_idh', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Impossible de placer les soldats.');
+      if (gestionLoadVersion === loadVersion) await loadAndRender(context);
+    } catch (error) {
+      if (form.isConnected) form.querySelector('[role="alert"]').textContent = error.message;
+    } finally {
+      if (form.isConnected) button.disabled = false;
+    }
+  });
 }
 
 function renderDomiciliationRecruitment() {

@@ -1,7 +1,8 @@
 (() => {
   const apiBase = location.origin === 'null' ? 'http://localhost:3000' : '';
   const labels = {
-    domiciliations: 'Domiciliations', population: 'Population', or_: 'Or', pierre: 'Pierre', fer: 'Fer', lingot_or: 'Lingots d’or',
+    domiciliations: 'Domiciliations', filles_de_joie: 'Filles de joie',
+    population: 'Population', or_: 'Or', pierre: 'Pierre', fer: 'Fer', lingot_or: 'Lingots d’or',
     antidote: 'Antidotes', armureries: 'Armureries', rhum: 'Rhum', grague: 'Grague', vivres: 'Vivres',
     architectes: 'Architectes', charpentiers: 'Charpentiers', maitres_oeuvre: 'Maîtres d’œuvre',
     maitre_espions: 'Maîtres espions', points_magique: 'Points magiques', fourrure: 'Fourrures',

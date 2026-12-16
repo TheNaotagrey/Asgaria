@@ -29,6 +29,22 @@ test('HV : règles de base, effets actifs cumulés et arrondis exacts', () => {
 const fixture = require('../scripts/fixtures/auctionDatabase.cjs');
 const buyBody = { price_index: 0, transport: 'naval', expected_update: { year: 1026, number: 9 } };
 
+test('HV : les filles de joie sont éligibles comme lot et comme prix', async () => {
+  const f = await fixture();
+  try {
+    await f.sql(db => runSql(db, 'UPDATE inventaire SET filles_de_joie=100 WHERE id IN (1,2)'));
+    const { offer } = await f.deposit({
+      lot: { resource: 'filles_de_joie', amount: 25 },
+      prices: [{ resource: 'filles_de_joie', amount: 20 }]
+    });
+    await buyOffer({ ...f.args(2), offerId: offer.id, body: buyBody });
+    await f.sql(async db => {
+      assert.equal((await getSql(db, 'SELECT filles_de_joie FROM inventaire WHERE id=1')).filles_de_joie, 94);
+      assert.equal((await getSql(db, 'SELECT filles_de_joie FROM inventaire WHERE id=2')).filles_de_joie, 105);
+    });
+  } finally { f.cleanup(); }
+});
+
 test('paiement de la même ressource : fonds bruts requis et capacité calculée après débit', async () => {
   const f = await fixture();
   try {

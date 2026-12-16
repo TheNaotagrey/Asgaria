@@ -17,7 +17,7 @@
     return { value, thresholds, bonus: thresholds.filter(threshold => value > threshold).length };
   }
   function calculateIDH({ player = {}, inventory = {}, buildings, buildingProperties = [], infrastructures, infrastructureProperties = [],
-    lord = {}, barony, baronyProperties, festivalBonus = 0, famineDeaths = 0 } = {}) {
+    lord = {}, barony, baronyProperties, festivalBonus = 0, courtesanBonus = 0, famineDeaths = 0 } = {}) {
     const details = [{ label: 'Base', amount: 5, source: 1 }];
     const add = (label, amount, source = 1) => { if (amount) details.push({ label, amount, source }); };
     const infra = object(infrastructures === undefined ? player.infrastructures : infrastructures);
@@ -44,6 +44,7 @@
     const total = number(player.population) + number(inventory.esclaves);
     if (total) add('Esclaves', -Math.min(5, Math.max(0, Math.floor(20 * number(inventory.esclaves) / total) - 1)), number(inventory.esclaves));
     add('Fête populaire (prochaine mise à jour)', Math.min(3, number(festivalBonus)));
+    add('Fille de joie', Math.min(1, number(courtesanBonus)));
     if (famineDeaths) add('Famine de la mise à jour', -(famineDeaths <= 20 ? 1 : famineDeaths <= 60 ? 2 : famineDeaths <= 180 ? 3 : 4), famineDeaths);
     return { idh: details.reduce((sum, item) => sum + item.amount, 0), idhDetails: details };
   }
@@ -55,6 +56,10 @@
     return { idh, chance: level * 15, rebelPercent: level * 2, soldierPercent: level,
       stolenPercent: [10, 20, 40, 60, 80][level - 1], buildings: level <= 2 ? 1 : level - 2,
       target: level === 1 ? 'granary' : level === 2 ? 'market' : 'random', reason: 'risk' };
+  }
+  function happinessRewardChance(idh) {
+    const level = Math.floor(number(idh));
+    return level < 10 ? 0 : 20 + (Math.min(15, level) - 10) * 5;
   }
   function normalized(value) { return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
   function candidates(infrastructures, properties, risk) {
@@ -117,7 +122,7 @@
     }
     return { ...risk, occurred: true, roll, losses, destroyed };
   }
-  function updateHappinessPreview({ player, inventory, projection, buildings, buildingProperties, infrastructures, infrastructureProperties, lord, barony, baronyProperties, festivalBonus = 0 }) {
+  function updateHappinessPreview({ player, inventory, projection, buildings, buildingProperties, infrastructures, infrastructureProperties, lord, barony, baronyProperties, festivalBonus = 0, courtesanBonus = 0 }) {
     const state = { ...inventory };
     const deficit = Math.min(0, number(inventory.vivres) + (Number(projection.production.vivres) || 0));
     const deaths = Math.min(number(player.population), Math.ceil(Math.ceil(-deficit / 15) / 2));
@@ -127,10 +132,10 @@
     });
     const population = Math.max(0, number(player.population) - deaths);
     const happiness = calculateIDH({ player: { ...player, population }, inventory: state, buildings, buildingProperties, infrastructures,
-      infrastructureProperties, lord, barony, baronyProperties, festivalBonus, famineDeaths: deaths });
+      infrastructureProperties, lord, barony, baronyProperties, festivalBonus, courtesanBonus, famineDeaths: deaths });
     const risk = revoltRisk(happiness.idh, player);
     return { ...happiness, ...risk, festivalBonus, famineDeaths: deaths,
       possibleLosses: revoltLosses(risk, population, state, infrastructures ?? player.infrastructures, infrastructureProperties, { player: { ...player, buildings: buildings ?? player.buildings }, buildingProperties, baronyProperties }) };
   }
-  return { festivalValues, festivalQuote, calculateIDH, revoltRisk, revoltLosses, resolveRevolt, updateHappinessPreview };
+  return { festivalValues, festivalQuote, calculateIDH, happinessRewardChance, revoltRisk, revoltLosses, resolveRevolt, updateHappinessPreview };
 });

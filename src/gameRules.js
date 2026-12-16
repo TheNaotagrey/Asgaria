@@ -189,6 +189,24 @@
     return typeof value === 'string' && /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?$/.test(value)
       ? value.replace(' ', 'T') + 'Z' : value;
   }
+  function spellLearningCosts(configured) {
+    return Object.values(configured).some(amount => amount > 0) ? configured : { or_: 10, soie: 2, points_magique: 200 };
+  }
+  function spellDiscountFactor(discount) {
+    return Math.max(0, (100 - (Number(discount) || 0)) / 100);
+  }
+  function spellCastQuote(configured, variable, requestedAmount, discount) {
+    const percent = Math.max(0, 100 - (Number(discount) || 0));
+    const costs = Object.fromEntries(Object.entries(configured).map(([resource, amount]) =>
+      [resource, Math.round(Number(amount) * percent / 100)]));
+    const chosenAmount = variable && requestedAmount
+      ? Math.sign(requestedAmount) * Math.min(Math.abs(requestedAmount), variable.max || Infinity) : 0;
+    if (chosenAmount) {
+      const variableCost = Math.ceil(Math.abs(chosenAmount) / (variable.ratio || 1) * percent / 100);
+      costs.points_magique = (costs.points_magique || 0) + variableCost;
+    }
+    return { costs, chosenAmount };
+  }
   return { baronyLimit, constructionTags, constructionMaximum, tradeLinkCost, constructionPopulationLimit, constructionWorkers, resetMonthlyUses, tradeCapacity, buildingRequirements, tradeLinkLabels, tradeLinkCount,
-    productionGroup, instantProductionState, lifetimeProductionState, utcTimestamp };
+    productionGroup, instantProductionState, lifetimeProductionState, spellLearningCosts, spellCastQuote, spellDiscountFactor, utcTimestamp };
 });

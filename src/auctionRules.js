@@ -4,7 +4,8 @@
   else root.AuctionRules = rules;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function(EffectCatalog) {
   const resources = {
-    domiciliations: 'Domiciliations', or_: 'Or', pierre: 'Pierre', fer: 'Fer', lingot_or: 'Lingots d’or', antidote: 'Antidotes',
+    domiciliations: 'Domiciliations', filles_de_joie: 'Filles de joie',
+    or_: 'Or', pierre: 'Pierre', fer: 'Fer', lingot_or: 'Lingots d’or', antidote: 'Antidotes',
     armureries: 'Armureries', rhum: 'Rhum', grague: 'Grague', vivres: 'Vivres',
     architectes: 'Architectes', charpentiers: 'Charpentiers', maitres_oeuvre: 'Maîtres d’œuvre',
     maitre_espions: 'Maîtres espions', chevaux: 'Chevaux', esclaves: 'Esclaves',
