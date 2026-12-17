@@ -85,6 +85,7 @@ test('le serveur valide construction, taxe, période, relevé et confidentialit�
         ['autre@test.invalid', bcrypt.hashSync('mot-de-passe', 4)]);
       await run(database, 'INSERT INTO users (id,email,password,is_admin) VALUES (6,?,?,1)',
         ['admin@test.invalid', bcrypt.hashSync('mot-de-passe', 4)]);
+      await run(database, "UPDATE users SET first_name='Camille' WHERE id IN (4,6)");
       await run(database, 'INSERT INTO seigneurs (id,name,user_id,player) VALUES (1,?,?,1)', ['Seigneur A', 4]);
       await run(database, 'INSERT INTO seigneurs (id,name,user_id,player) VALUES (2,?,?,1)', ['Seigneur B', 5]);
       await run(database, 'INSERT INTO baronies (id,name) VALUES (1,?)', ['Baronnie fictive']);
@@ -594,6 +595,90 @@ test('le serveur valide construction, taxe, période, relevé et confidentialit�
       const afterReservation = await request(port, 'GET', '/api/my_seigneurie', undefined, cookie);
       assert.equal(afterReservation.data.idh, afterLearning.data.idh + 1);
       assert.ok(afterReservation.data.idhDetails.some(detail => detail.label === 'Fille de joie' && detail.amount === 1));
+    }
+    {
+      const db = new sqlite3.Database(path.join(dir, 'asgaria.db'));
+      try {
+        await run(db, "UPDATE players SET population=100, buildings='{}', infrastructures='{}' WHERE id=1");
+        await run(db, 'UPDATE inventaire SET hommes_darmes=0, or_=200, vivres=1600, armureries=10, esclaves=0 WHERE id=1');
+      } finally { await new Promise(resolve => db.close(resolve)); }
+      const post = (body, user = cookie) => request(port, 'POST', '/api/infrastructure', { quantity: 1, ...body }, user);
+      const recruit = body => request(port, 'POST', '/api/seigneurie/recruit', { expected: 0, quantity: 5, ...body }, cookie);
+      const state = async () => (await request(port, 'GET', '/api/my_seigneurie', undefined, cookie)).data;
+      const define = async (label, costs, restrictions, effects = []) => {
+        const result = await request(port, 'POST', '/api/infrastructure_properties', {
+          label, type: 'militaire', max: '1', costs: JSON.stringify(costs), effects, restrictions: JSON.stringify(restrictions)
+        }, adminLogin.cookie);
+        assert.equal(result.status, 200, JSON.stringify(result.data));
+        return result.data.id;
+      };
+      assert.equal((await state()).capacities.hommes_darmes, 50);
+      assert.equal((await recruit({ seigneurie_id: 2 })).status, 403);
+      assert.equal((await recruit({ quantity: 11 })).status, 400);
+      assert.deepEqual((await Promise.all([recruit(), recruit()])).map(r => r.status).sort(), [200,409]);
+      const recruited = await state();
+      assert.equal(recruited.inventaire.or_, 195);
+      assert.equal(recruited.inventaire.vivres, 1200);
+      assert.equal(recruited.inventaire.armureries, 5);
+      assert.equal(recruited.seigneurie.population, 100);
+      const training = await define('Terrain', { hommes_darmes: 2 }, {});
+      assert.equal((await post({ id: training })).status, 200);
+      assert.equal((await state()).seigneurie.population, 98);
+      assert.equal((await state()).inventaire.hommes_darmes, 3);
+      const brisable = { type: 'breakable', repair_ratio: 0.5 };
+      const from = await define('Château', {}, {}, [brisable]);
+      const to = await define('Château-Fort', { or_: 121, armureries: 1 }, {}, [brisable]);
+      const upgrade = await define('Passerelle', { or_: 3 }, { transform: { from, to } });
+      const tower = await define('Tour', { or_: 8 }, {}, [
+        { type: 'breakable', repair_ratio: 0.25 }, { type: 'storage', resource: 'hommes_darmes', amount: 10 }
+      ]);
+      const barracks = await define('Caserne', {}, {}, [{ type: 'storage', resource: 'hommes_darmes', amount: 50 }]);
+      assert.equal((await post({ id: barracks })).status, 200);
+      assert.equal((await state()).capacities.hommes_darmes, 100);
+      const transform = () => post({ id: upgrade, action: 'transform' });
+      assert.equal((await transform()).status, 400);
+      assert.equal((await post({ id: from })).status, 200);
+      assert.equal((await post({ id: upgrade })).status, 400);
+      assert.equal((await transform()).status, 200);
+      const changed = await state();
+      assert.equal(changed.inventaire.or_, 192);
+      assert.equal(changed.infrastructures[to].built, 1);
+      assert.ok(!changed.infrastructures[from] && !changed.infrastructures[upgrade]);
+      const destroy = (id, damage, user) => request(port, 'POST', damage ? '/api/infrastructure/break' : '/api/infrastructure/destroy', { id, seigneurie_id: 1 }, user);
+      assert.equal((await destroy(to, true, cookie)).status, 403);
+      assert.equal((await destroy(to, true, adminLogin.cookie)).status, 200);
+      assert.deepEqual((await state()).infrastructures[to], { built: 1, broken: 1 });
+      assert.equal((await destroy(to, true, adminLogin.cookie)).status, 400);
+      const repair = () => post({ id: to, action: 'repair' });
+      assert.deepEqual((await Promise.all([repair(), repair()])).map(r => r.status).sort(), [200,409]);
+      assert.equal((await state()).inventaire.or_, 131);
+      assert.equal((await state()).inventaire.armureries, 4);
+      assert.equal((await destroy(to, false, cookie)).status, 200);
+      assert.equal((await repair()).status, 409);
+      assert.equal((await post({ id: from })).status, 200);
+      assert.equal((await destroy(from, true, adminLogin.cookie)).status, 200);
+      assert.equal((await transform()).status, 400);
+      assert.equal((await post({ id: from, action: 'repair' })).status, 200);
+      assert.equal((await post({ id: tower })).status, 200);
+      assert.equal((await state()).capacities.hommes_darmes, 110);
+      assert.equal((await destroy(tower, true, adminLogin.cookie)).status, 200);
+      assert.equal((await state()).capacities.hommes_darmes, 100);
+      assert.equal((await post({ id: tower })).status, 400);
+      const gold = (await state()).inventaire.or_;
+      assert.equal((await post({ id: tower, action: 'repair' })).status, 200);
+      assert.equal((await state()).inventaire.or_, gold - 2);
+      assert.equal((await state()).capacities.hommes_darmes, 110);
+      assert.equal((await destroy(tower, true, adminLogin.cookie)).status, 200);
+      assert.equal((await destroy(tower, false, cookie)).status, 200);
+      assert.equal((await post({ id: tower, action: 'repair' })).status, 409);
+      assert.equal((await post({ id: tower })).status, 200);
+      assert.equal((await destroy(tower, true, adminLogin.cookie)).status, 200);
+      const correction = () => request(port, 'POST', '/api/admin/seigneurie_update',
+        { id: 1, inventaire: { hommes_darmes: 2 }, expected: 3 }, adminLogin.cookie);
+      assert.equal((await correction()).status, 200);
+      assert.equal((await correction()).status, 409);
+      assert.equal((await state()).seigneurie.population, 97);
+      if (process.env.VALIDATE_OST_UI) await require('../scripts/validateOstUI.cjs')(port, cookie, adminLogin.cookie);
     }
     {
       // Complete the deliberately minimal players added by earlier action tests before checking startup.

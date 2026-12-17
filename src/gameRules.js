@@ -7,7 +7,15 @@
     if (value && typeof value === 'object') return value;
     try { return value ? JSON.parse(value) : fallback; } catch (_) { return fallback; }
   };
-  const count = entry => Math.max(0, Number(typeof entry === 'object' ? entry?.built : entry) || 0);
+  function operationalCount(entry) {
+    const built = Number(typeof entry === 'object' ? entry?.built : entry) || 0;
+    return Math.max(0, built - Math.max(0, Number(entry?.broken) || 0));
+  }
+  function repairRatio(property) {
+    const effects = parse(property?.effects, []);
+    const ratio = Array.isArray(effects) && effects.find(effect => effect?.type === 'breakable')?.repair_ratio;
+    return Number.isFinite(ratio) && ratio >= 0 && ratio <= 1 ? ratio : null;
+  }
   function constructionPopulationLimit(player, property) {
     const ratio = Number(property.workers_per_building);
     if (player.type !== 'eveque' || !(ratio > 0) || !Number.isFinite(ratio)) return Infinity;
@@ -54,7 +62,7 @@
     for (const [properties, entries] of [[buildings, parse(player.buildings, {})], [infrastructures, parse(player.infrastructures, {})]]) {
       for (const property of properties) {
         if ((property.player_type || 'seigneur') !== (player.type || 'seigneur')) continue;
-        const built = count(entries[property.id]);
+        const built = operationalCount(entries[property.id]);
         if (!built) continue;
         for (const effect of parse(property.effects, []) || []) {
           if (effect.type === 'tag' && effect.tag) tags[effect.tag] = (tags[effect.tag] || 0) + built * (Number(effect.amount) || 1);
@@ -137,7 +145,8 @@
     const result = { ...parse(entries, {}) };
     for (const property of properties) {
       const raw = result[property.id];
-      const built = count(raw);
+      // Les quotas sont stockés pour le parc entier puis plafonnés aux exemplaires actifs à l’utilisation.
+      const built = Number(raw?.built ?? raw ?? 0);
       if (!built) {
         if (raw?.production_choices) delete result[property.id];
         continue;
@@ -164,9 +173,9 @@
       });
     }
     for (const property of properties) {
-      const built = count(entries[property.id]);
+      const built = operationalCount(entries[property.id]);
       const required = parse(property.restrictions, {}).infrastructures || {};
-      if (built && Object.entries(required).every(([id, n]) => count(entries[id]) >= Number(n))) apply(property.effects, built);
+      if (built && Object.entries(required).every(([id, n]) => operationalCount(entries[id]) >= Number(n))) apply(property.effects, built);
     }
     const buildingEntries = parse(buildings, {});
     for (const property of buildingProperties) {
@@ -207,6 +216,6 @@
     }
     return { costs, chosenAmount };
   }
-  return { baronyLimit, constructionTags, constructionMaximum, tradeLinkCost, constructionPopulationLimit, constructionWorkers, resetMonthlyUses, tradeCapacity, buildingRequirements, tradeLinkLabels, tradeLinkCount,
+  return { operationalCount, repairRatio, baronyLimit, constructionTags, constructionMaximum, tradeLinkCost, constructionPopulationLimit, constructionWorkers, resetMonthlyUses, tradeCapacity, buildingRequirements, tradeLinkLabels, tradeLinkCount,
     productionGroup, instantProductionState, lifetimeProductionState, spellLearningCosts, spellCastQuote, spellDiscountFactor, utcTimestamp };
 });

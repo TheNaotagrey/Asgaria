@@ -172,7 +172,7 @@ async function adminUpdate(fields){
     if(res.ok){
       await loadAndRender(currentSeigneurieId);
     } else {
-      alert('Mise à jour impossible');
+      alert(await readApiError(res, 'Mise à jour impossible.'));
     }
   } catch {
     alert('Mise à jour impossible');
@@ -844,7 +844,7 @@ async function loadAndRender(seigneurieId) {
     const spellRangeDetails = data.spellRangeDetails || [];
     const spellMaxDetails = data.spellMaxDetails || [];
     const updateStatus = data.updateStatus || null;
-    gameState = { s, tagCounts, passiveSources, limitEffects, employment, employmentDetails, buildings, infrastructures, bpMap, ipMap, buildingBonuses, buildingBonusDetails, productionDetails, production: data.production || {}, spellSuccess, basicSpellDiscount, advancedSpellDiscount, spellRange, spellMax, spellsCast, landTxMax, navalTxMax, landTransactions, navalTransactions, spellSuccessDetails, basicSpellDiscountDetails, advancedSpellDiscountDetails, spellRangeDetails, spellMaxDetails, inv, capacities, isAdmin, baronyProps, updateStatus };
+    gameState = { s, capacityDetails: data.capacityDetails || {}, tagCounts, passiveSources, limitEffects, employment, employmentDetails, buildings, infrastructures, bpMap, ipMap, buildingBonuses, buildingBonusDetails, productionDetails, production: data.production || {}, spellSuccess, basicSpellDiscount, advancedSpellDiscount, spellRange, spellMax, spellsCast, landTxMax, navalTxMax, landTransactions, navalTransactions, spellSuccessDetails, basicSpellDiscountDetails, advancedSpellDiscountDetails, spellRangeDetails, spellMaxDetails, inv, capacities, isAdmin, baronyProps, updateStatus };
 
     gameState.domiciliation = data.domiciliation;
     gameState.effectProperties = data.playerEffectProperties || baronyProps;
@@ -1060,13 +1060,20 @@ async function loadAndRender(seigneurieId) {
 
     renderDomiciliationRecruitment();
     renderHappinessSoldiers(ostPanel);
+    renderRecruitment(ostPanel, gameState, body => submitMilitaryAction('/api/seigneurie/recruit', body));
 
     if(isAdmin){
       document.querySelectorAll('.resource-input').forEach(inp => {
         inp.addEventListener('change', () => {
           const key = inp.dataset.key;
           const val = parseInt(inp.value,10) || 0;
-          adminUpdate({ inventaire: { [key]: val } });
+          if (key === 'hommes_darmes') {
+            if (!Number.isSafeInteger(inp.valueAsNumber) || inp.valueAsNumber < 0) {
+              inp.value = inv[key];
+              return;
+            }
+            adminUpdate({ inventaire: { [key]: val }, expected: inv[key] });
+          } else adminUpdate({ inventaire: { [key]: val } });
         });
       });
     }
@@ -1198,7 +1205,7 @@ async function loadAndRender(seigneurieId) {
               const ref = ipMap[String(iid)];
               const name = ref ? (ref.label || ref.type) : iid;
               const entry = infrastructures[iid] || infrastructures[String(iid)] || 0;
-              const builtCount = typeof entry === 'object' ? (entry.built || 0) : entry;
+              const builtCount = GameRules.operationalCount(entry);
               const ok = builtCount >= qty;
               if (!ok) restrictionsMet = false;
               const color = ok ? '' : ' style="color:red"';
@@ -1457,7 +1464,28 @@ async function handleBuildingActivationChange(e) {
   }
 }
 
+async function submitMilitaryAction(url, body, method = 'POST') {
+  const context = currentSeigneurieId;
+  const version = gestionLoadVersion;
+  if (gameState.isAdmin && context) body.seigneurie_id = context;
+  const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!response.ok) throw new Error(await readApiError(response, 'Opération impossible.'));
+  if (version === gestionLoadVersion) await loadAndRender(context);
+}
+
 async function handleInfraTableClick(e, building = false) {
+  if (e.target.matches('.infra-break-btn')) {
+    const button = e.target;
+    const version = gestionLoadVersion;
+    button.disabled = true;
+    try {
+      if (await showConfirm('Briser un exemplaire ? Il restera construit et inactif jusqu’à sa réparation.') && version === gestionLoadVersion) {
+        await submitMilitaryAction('/api/infrastructure/break', { id: Number(button.dataset.id) });
+      }
+    } catch (error) { alert(error.message); }
+    finally { button.disabled = false; }
+    return;
+  }
   if (e.target.classList.contains('infra-build-btn')) {
     const button = e.target;
     if (button.disabled) return;
@@ -1467,7 +1495,7 @@ async function handleInfraTableClick(e, building = false) {
     const loadVersion = gestionLoadVersion;
     console.log('[infra] Bouton de construction infrastructure cliqué pour', id);
     try {
-      const payload = { id, quantity: 1 };
+      const payload = { id, quantity: 1, action: button.dataset.action || 'build' };
       if (currentSeigneurieId) payload.seigneurie_id = currentSeigneurieId;
       const resp = await fetch('/api/infrastructure', {
         method: 'POST',
@@ -1519,8 +1547,11 @@ async function handleInfraTableClick(e, building = false) {
     }
   } else if (e.target.classList.contains('infra-destroy-btn')) {
     const id = e.target.dataset.id;
-    const ok = await showConfirm('Détruire cette infrastructure ? Les ressources dépensées ne seront pas récupérées. Êtes-vous sûr ?');
-    if(!ok) return;
+    const version = gestionLoadVersion;
+    const ok = await showConfirm(gameState.infrastructures[id]?.broken
+      ? 'Détruire définitivement un exemplaire brisé ? Il ne pourra plus être réparé.'
+      : 'Détruire définitivement cette infrastructure ? Les ressources dépensées ne seront pas récupérées.');
+    if(!ok || version !== gestionLoadVersion) return;
     try {
       const payload = { id };
       if (currentSeigneurieId) payload.seigneurie_id = currentSeigneurieId;
@@ -1550,7 +1581,7 @@ async function handleInfraTableChange(e, building = false) {
     const qty = parseInt(e.target.value,10) || 0;
     const property = (building ? gameState.bpMap : gameState.ipMap)[id];
     const entry = (building ? gameState.buildings : gameState.infrastructures)[id] || {};
-    const count = building ? entry.active : typeof entry === 'object' ? (entry.built || 0) : entry;
+    const count = building ? entry.active : GameRules.operationalCount(entry);
     let eff;
     try { eff = JSON.parse(property.effects || '[]')[idx]; } catch { eff = null; }
     if(!eff) return;
@@ -1600,13 +1631,20 @@ function buildInfraTable(list, infraBuilt = {}, inv = {}, tableId, editable = fa
   const hasSpecialActions = list.some(ip => {
     const effects = safeParse(ip.effects, []);
     return Array.isArray(effects) && effects.some(effect =>
-      effect.type === 'instant_production' || effect.type === 'variable_workers');
+      effect.type === 'instant_production' || effect.type === 'variable_workers' ||
+      (effect.type === 'breakable' && (infraBuilt[ip.id]?.broken || editable)));
   });
   let html = `<table class="admin-table" id="${tableId}"><tr><th>Nom</th><th class="infra-workers"${s.type === 'eveque' ? '>Moines par exemplaire' : ' title="Travailleurs requis par infrastructure">Trav./bât.'}</th><th>Construits</th><th>Max</th><th>Effets</th><th>Requis</th><th>Coût</th><th>Construire</th><th>Détruire</th>${hasSpecialActions ? '<th class="multi-col">Actions spéciales</th>' : ''}</tr>`;
   for (const ip of list) {
+    const rule = safeParse(ip.restrictions, {}) || {};
+    const transform = rule.transform;
     const entry = infraBuilt[ip.id] || infraBuilt[String(ip.id)] || 0;
     const built = typeof entry === 'object' ? (entry.built || 0) : entry;
     const entryObj = typeof entry === 'object' ? entry : {};
+    const broken = entryObj.broken || 0;
+    const active = GameRules.operationalCount(entry);
+    const ratio = GameRules.repairRatio(ip);
+    const marker = broken ? ` <span class="infra-broken">(brisé)${built > 1 ? ' ' + broken + '/' + built : ''}</span>` : '';
 
     const populationLimit = GameRules.constructionPopulationLimit(s, ip);
     const limitEffects = gameState.limitEffects;
@@ -1655,7 +1693,7 @@ function buildInfraTable(list, infraBuilt = {}, inv = {}, tableId, editable = fa
           const ref = ipMap[String(iid)];
           const name = ref ? (ref.label || ref.type) : iid;
           const entry = infrastructures[iid] || infrastructures[String(iid)] || 0;
-          const builtCount = typeof entry === 'object' ? (entry.built || 0) : entry;
+          const builtCount = GameRules.operationalCount(entry);
           const ok = builtCount >= qty;
           if (!ok) restrOk = false;
           const color = ok ? '' : ' style="color:red"';
@@ -1694,19 +1732,25 @@ function buildInfraTable(list, infraBuilt = {}, inv = {}, tableId, editable = fa
       restrHtml = parts.join('<br>');
     } catch {}
 
-    const workersNeeded = GameRules.constructionWorkers(s, ip, true);
+    const workersNeeded = transform && ipMap[transform.to] && ipMap[transform.from]
+      ? GameRules.constructionWorkers(s, ipMap[transform.to], true) - GameRules.constructionWorkers(s, ipMap[transform.from], true)
+      : GameRules.constructionWorkers(s, ip, true);
     const populationRatio = s.type === 'eveque' ? Number(ip.workers_per_building) || 0 : workersNeeded;
-    const slaveCost = Math.max(0, Number(safeParse(ip.costs, {})?.esclaves) || 0);
+    const slavePrice = Math.max(0, Number(safeParse(ip.costs, {})?.esclaves) || 0);
+    const slaveCost = slavePrice;
     const currentEmployment = Number(gameState.employment?.employed) || 0;
     const nextEmployment = Math.max(0, Number(s.population || 0) - availableWorkers(s.population, gameState.employment || {}, gameState.employmentDetails) + workersNeeded + slaveCost);
     const hasWorkers = nextEmployment <= Math.max(Number(s.population || 0), currentEmployment);
-    const canBuild = hasRes && restrOk && hasWorkers && !ip.pirate_site;
+    const source = transform && infraBuilt[transform.from];
+    const hasSource = !transform || GameRules.operationalCount(source) > 0;
+    if (transform) restrHtml += `<div class="${hasSource ? '' : 'prod-negative'}">${escapeHtml(ipMap[transform.from]?.label || 'Source inconnue')} → ${escapeHtml(ipMap[transform.to]?.label || 'Destination inconnue')}</div>`;
+    const canBuild = hasRes && restrOk && hasWorkers && !ip.pirate_site && hasSource;
     const builtField = editable ? `<input type="number" class="infra-built-input" data-id="${ip.id}" value="${built}" style="width:6em">` : built;
-    html += `<tr data-id="${ip.id}"><td>${ip.label}</td><td class="infra-workers">${populationRatio.toLocaleString('fr-CA', { maximumFractionDigits: 6 })}</td><td>${builtField}</td><td>${maxValDisplay}</td><td>${effectsHtml}</td><td>${restrHtml}</td><td>${costHtml}</td>`;
+    html += `<tr data-id="${ip.id}"><td>${ip.label}${marker}</td><td class="infra-workers">${populationRatio.toLocaleString('fr-CA', { maximumFractionDigits: 6 })}</td><td>${builtField}</td><td>${maxValDisplay}</td><td>${effectsHtml}</td><td>${restrHtml}</td><td>${costHtml}</td>`;
     if (maxReached) {
       html += '<td></td>';
     } else {
-      const buildButton = `<button class="build-btn infra-build-btn" data-id="${ip.id}"${canBuild ? '' : ' disabled'}>Construire</button>`;
+      const buildButton = `<button class="build-btn infra-build-btn" data-id="${ip.id}" data-action="${transform ? 'transform' : 'build'}"${canBuild ? '' : ' disabled'}>${transform ? 'Transformer' : 'Construire'}</button>`;
       html += `<td>${ip.pirate_site ? 'Construction à venir' : hasWorkers ? buildButton : `<span class="tooltip construction-blocked" tabindex="0" aria-label="Travailleurs insuffisants">${buildButton}<table class="tooltip-table"><tr><td>Travailleurs insuffisants</td></tr></table></span>`}</td>`;
     }
     if (built > 0) {
@@ -1715,7 +1759,21 @@ function buildInfraTable(list, infraBuilt = {}, inv = {}, tableId, editable = fa
       html += '<td></td>';
     }
 
-    const extraHtml = hasSpecialActions ? renderConstructionActions(ip, { ...entryObj, built }, built, productionDetails) : '';
+    let extraHtml = hasSpecialActions ? renderConstructionActions(ip, { ...entryObj, built }, active, productionDetails) : '';
+    if (broken && ratio !== null) {
+      const base = safeParse(ip.costs, {}) || {};
+      const costs = MilitaryRules.repairCosts(base, ratio);
+      const affordable = Object.entries(costs).every(([key, price]) => Number(inv[key] || 0) >= price);
+      const prices = Object.entries(costs).filter(([, price]) => price > 0).map(([key, price]) => {
+        if (price === Number(base[key])) return renderConstructionCost(key, price, inv[key]);
+        const stock = Number(inv[key] || 0);
+        const detail = `Base : ${Number(base[key])} · Réparation : ${(ratio * 100).toLocaleString('fr-CA')} % · Stock : ${stock}`;
+        return `<span class="tooltip${stock < price ? ' prod-negative' : ''}" tabindex="0"><strong>${escapeHtml(resourceLabels[key] || key)} : ${price}</strong><table class="tooltip-table"><tr><td>${detail}</td></tr></table></span>`;
+      });
+      extraHtml += `<div class="infra-repair"><button class="build-btn infra-build-btn" data-id="${ip.id}" data-action="repair"${affordable && restrOk && !ip.pirate_site ? '' : ' disabled'}>Réparer</button>
+        <span>${prices.join(' · ') || 'Gratuit'}</span></div>`;
+    }
+    if (editable && active && ratio !== null) extraHtml += `<button type="button" class="infra-break-btn" data-id="${ip.id}">Briser</button>`;
     html += `${hasSpecialActions ? `<td class="multi-col">${extraHtml}</td>` : ''}</tr>`;
   }
   html += '</table>';
@@ -1929,7 +1987,15 @@ function buildTable(list, showMax = false, inv = {}, production = {}, production
     }
     const qtyHtml = editable ? `<input type="number" class="resource-input" data-key="${key}" value="${qty}">` : qty;
     html += `<tr><td>${label}</td><td>${qtyHtml}</td><td>${prodHtml}</td>`;
-    if (showMax) html += `<td>${capacity[key] !== undefined ? capacity[key] : ''}</td>`;
+    if (showMax) {
+      const delta = capacity[key] - MilitaryRules.capacity;
+      const details = (gameState.capacityDetails?.[key] || []).map(item =>
+        `<tr><td>${escapeHtml(item.label)} : ${item.amount > 0 ? '+' : ''}${item.amount}</td></tr>`).join('');
+      const value = key === 'hommes_darmes' && delta
+        ? `<span class="tooltip" tabindex="0"><strong>${capacity[key]}</strong><table class="tooltip-table"><tr><td>Base : ${MilitaryRules.capacity}</td></tr>${details || `<tr><td>Modificateurs : ${delta > 0 ? '+' : ''}${delta}</td></tr>`}</table></span>`
+        : capacity[key] ?? '';
+      html += `<td>${value}</td>`;
+    }
     html += '</tr>';
   }
   return html;

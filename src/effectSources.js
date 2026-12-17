@@ -1,8 +1,9 @@
 (function (root, factory) {
-  const api = factory(typeof module === 'object' && module.exports ? require('./effectCatalog') : root.EffectCatalog);
+  const api = factory(typeof module === 'object' && module.exports ? require('./effectCatalog') : root.EffectCatalog,
+    typeof module === 'object' && module.exports ? require('./gameRules') : root.GameRules);
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.EffectSources = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (EffectCatalog) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (EffectCatalog, GameRules) {
   const contextualTypes = EffectCatalog.definitions.filter(d => EffectCatalog.available(d.id, 'source')).map(d => d.id);
   function parse(value, fallback) {
     if (value && typeof value === 'object') return value;
@@ -16,7 +17,7 @@
     ]) for (const property of properties) {
       if ((property.player_type || 'seigneur') !== (player.type || 'seigneur')) continue;
       const entry = possessions[property.id];
-      const count = typeof entry === 'number' ? (field === 'built' ? entry : 0) : Number(entry?.[field]) || 0;
+      const count = field === 'built' ? GameRules.operationalCount(entry) : Number(entry?.active) || 0;
       if (count) sources.push({ label: property.label || property.type || 'Construction', count, effects: parse(property.effects, []) });
     }
     return sources;

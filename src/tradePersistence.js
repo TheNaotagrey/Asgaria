@@ -128,6 +128,7 @@ async function createTradeTransactionAtomically(databasePath, transaction) {
       `UPDATE inventaire SET ${fields.map(field => `${field}=${field}-?`).join(', ')} WHERE id=? AND ${fields.map(field => `${field}>=?`).join(' AND ')}`,
       [...amounts, inventoryId, ...amounts]);
     if (balanceUpdate.changes !== 1) throw clientError('Ressources insuffisantes');
+    await require('../services/militaryService').debitPopulation(database, seigneurieId, resources);
 
     const counterField = type === 'naval' ? 'naval_transactions' : 'land_transactions';
     const counter = await runSql(database,

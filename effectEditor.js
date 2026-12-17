@@ -319,6 +319,14 @@
           maxInput.style.display = 'none';
           summarySpan.style.display = 'none';
           editBtn.style.display = 'none';
+          if (definition?.field === 'repair_ratio') {
+            qty.style.display = '';
+            qty.setAttribute('aria-label', 'Ratio de réparation (0 à 1)');
+            qty.value = data.repair_ratio ?? 0.5;
+            summarySpan.style.display = '';
+            summarySpan.textContent = 'Ratio de réparation (0,5 = 50 %)';
+            return;
+          }
           if(typeSel.value === 'building_production'){
             buildingPropsSelect.forEach(o=>{
               const op = document.createElement('option');
@@ -452,6 +460,7 @@
         if (['recipe', 'workers'].includes(definition?.field)) {
           return [{ ...JSON.parse(row.querySelector('[data-role="data"]').value || '{}'), type }];
         }
+        if (definition?.field === 'repair_ratio') return [{ type, repair_ratio: amount }];
         if (definition?.field === 'page') return [{ type, page: row.querySelector('[data-role="page"]').value }];
         if (definition?.field === 'variable') return [{ type, resource: target, ratio: amount,
           max: row.querySelector('[data-role="max"]').value === '' ? null : Number(row.querySelector('[data-role="max"]').value) }];

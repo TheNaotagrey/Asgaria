@@ -1,4 +1,4 @@
-const { constructionWorkers } = require('./gameRules');
+const { constructionWorkers, operationalCount } = require('./gameRules');
 const {
   StorageEffect, ResourceProductionEffect, BuildingProductionEffect,
   InfraProductionEffect, VariableWorkersEffect
@@ -25,7 +25,8 @@ function calculateProjection({ player, inventory, buildings, infrastructures,
   const ip = infrastructureProperties || [];
   const production = {};
   const productionDetails = {};
-  const capacities = { vivres: 500, points_magique: 2000, hommes_darmes: 0, chevaux: 0, trebuchets: 0 };
+  const capacityDetails = {};
+  const capacities = { vivres: 500, points_magique: 2000, hommes_darmes: require('./militaryRules').capacity, chevaux: 0, trebuchets: 0 };
   const buildingProductionBonus = {};
   const buildingProductionBonusDetails = {};
   const employmentDetails = [];
@@ -56,7 +57,11 @@ function calculateProjection({ player, inventory, buildings, infrastructures,
     parseObject(definitions, []).forEach((def, index) => {
       const effectLabel = def.sourceLabel || label;
       let effect;
-      if (def.type === 'storage') effect = new StorageEffect(def.resource, amount(def.amount));
+      if (def.type === 'storage') {
+        effect = new StorageEffect(def.resource, amount(def.amount));
+        if (!capacityDetails[def.resource]) capacityDetails[def.resource] = [];
+        capacityDetails[def.resource].push({ label: effectLabel, amount: amount(def.amount) * count });
+      }
       else if (def.type === 'production') effect = new ResourceProductionEffect(def.resource, amount(def.amount));
       else if (def.type === 'building_production') effect = new BuildingProductionEffect(def.building, amount(def.amount));
       else if (def.type === 'infra_production') effect = new InfraProductionEffect(def.infrastructure, amount(def.amount) || 1);
@@ -81,7 +86,7 @@ function calculateProjection({ player, inventory, buildings, infrastructures,
 
   for (const entry of ip) {
     const raw = infra[entry.id] || infra[String(entry.id)] || 0;
-    const count = typeof raw === 'object' ? amount(raw.built) : amount(raw);
+    const count = operationalCount(raw);
     if (!count) continue;
     const workers = count * constructionWorkers(state, entry, true);
     employed += workers;
@@ -123,7 +128,7 @@ function calculateProjection({ player, inventory, buildings, infrastructures,
   }
 
   return {
-    production, productionDetails, capacities,
+    production, productionDetails, capacities, capacityDetails,
     employment: { employed: Math.max(employed - slaves, 0), slaves }, employmentDetails,
     buildingProductionBonus, buildingProductionBonusDetails, consumption, tax
   };

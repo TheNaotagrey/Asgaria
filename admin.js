@@ -1663,8 +1663,25 @@ function makeRestrictionsInput(val, allowTradeLinks){
   }catch(e){
     addRow();
   }
+  const source = document.createElement('select');
+  const target = document.createElement('select');
+  if (!allowTradeLinks) {
+    const rules = JSON.parse(val || '{}') || {};
+    const field = (text, input) => {
+      const label = document.createElement('label');
+      label.append(text, input);
+      container.append(document.createElement('br'), label);
+    };
+    for (const [select, key, label] of [[source, 'from', 'Transformer '], [target, 'to', 'En ']]) {
+      select.add(new Option('Aucune infrastructure', ''));
+      for (const item of infraPropsSelect) select.add(new Option(item.name, item.id));
+      select.value = rules.transform?.[key] || '';
+      field(label, select);
+    }
+  }
   container.getValue = ()=>{
     const res = {};
+    if (source.value || target.value) res.transform = { from: Number(source.value), to: Number(target.value) };
     const buildings = {};
     const infrastructures = {};
     const resources = {};
@@ -1948,6 +1965,10 @@ function renderTable(container, rows, opts){
         let obj = {};
         try{ obj = JSON.parse(hidden.value || '{}'); }catch(e){ obj = {}; }
         const parts = [];
+        if (obj.transform) {
+          const label = id => infraPropsSelect.find(item => Number(item.id) === id)?.name || id;
+          parts.push(label(obj.transform.from) + ' → ' + label(obj.transform.to));
+        }
         if(obj.population != null) parts.push(`Pop:${obj.population}`);
         if(obj.buildings){
           Object.entries(obj.buildings).forEach(([id,q])=>{

@@ -1,3 +1,7 @@
+const infrastructureActions = require('./services/infrastructureActionService');
+const lifecycle = require('./services/infrastructureLifecycle');
+const military = require('./services/militaryService');
+const militaryRules = require('./src/militaryRules');
 const { isValidType, isBuildingAvailable } = require('./src/playerTypes');
 const express = require('express');
 const sqlite3 = require('sqlite3');
@@ -25,7 +29,7 @@ const { compareUpdatePositions, formatUpdateLabel, getLatestUnlockedUpdate, getN
 const { validateUpdatePolicy, getUpdatePolicyBlocker } = require('./src/updatePolicy');
 const { calculateProjection } = require('./src/seigneurieProjection');
 const EffectSources = require('./src/effectSources');
-const { constructionTags, constructionMaximum, tradeCapacity, buildingRequirements, tradeLinkLabels, tradeLinkCount, constructionPopulationLimit, constructionWorkers } = require('./src/gameRules');
+const { operationalCount, repairRatio, constructionTags, constructionMaximum, tradeCapacity, buildingRequirements, tradeLinkLabels, tradeLinkCount, constructionPopulationLimit, constructionWorkers } = require('./src/gameRules');
 const { employmentAllowed } = require('./src/employmentPolicy');
 const { advanceSeigneurieUpdate } = require('./services/updateService');
 const { festivalSchema, organizeFestival } = require('./services/festivalService');
@@ -1303,7 +1307,7 @@ app.use((req,res,next)=>{
 const browserSourceScripts = new Set([
   'src/auctionrules.js', 'src/effectcatalog.js',
   'src/happinessrules.js', 'src/domiciliationrules.js', 'src/effectsources.js', 'src/cultureranking.js',
-  'src/gamerules.js',
+  'src/gamerules.js', 'src/militaryrules.js',
   'src/playertypes.js', 'src/mapcore.js', 'src/bfs.js', 'src/viewmodellabels.js',
   'src/mapcanvasruntime.js', 'src/duchypiety.js', 'src/mapfilterruntime.js',
   'src/mapfilterregistry.js', 'src/mapdataloader.js', 'src/mapinfopanel.js',
@@ -2120,7 +2124,7 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
           db.all('SELECT * FROM infrastructure_properties', [], (errI, iprops) => {
             if (errI) return handleError(res, errI);
             const infraList = iprops || [];
-            const capacities = { vivres: 500, points_magique: 2000, hommes_darmes: 0, chevaux: 0, trebuchets: 0 };
+            const capacities = { vivres: 500, points_magique: 2000, hommes_darmes: militaryRules.capacity, chevaux: 0, trebuchets: 0 };
             const spellsCast = s.spells_cast || 0;
             const landTransactions = s.land_transactions || 0;
             const navalTransactions = s.naval_transactions || 0;
@@ -2173,7 +2177,7 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
             for (const ip of infraList) {
               effectCtx.currentInfraId = ip.id;
               const entry = infrastructures[ip.id] || infrastructures[String(ip.id)] || 0;
-              const count = typeof entry === 'object' ? (entry.built || 0) : entry;
+              const count = operationalCount(entry);
               if (!count) { delete effectCtx.currentInfraId; continue; }
               const workers = count * constructionWorkers(s, ip, true);
               if (workers) {
@@ -2355,6 +2359,7 @@ app.get('/api/my_seigneurie', loadUpdatePolicy, (req, res) => {
                 buildings,
                 infrastructures,
                 capacities: sharedProjection.capacities,
+                capacityDetails: sharedProjection.capacityDetails,
                 buildingProductionBonus: sharedProjection.buildingProductionBonus,
                 buildingProductionBonusDetails: sharedProjection.buildingProductionBonusDetails,
                 idh,
@@ -2570,6 +2575,19 @@ app.get('/api/admin/update_reports', requireAdmin, (req, res) => {
   });
 });
 
+app.post('/api/seigneurie/recruit', async (req, res) => {
+  if (!req.session.user) return res.status(401).json({ error: 'Non autorisé.' });
+  try {
+    await military.recruit({ expected: req.body.expected, dbPath: DATABASE_PATH,
+      actor: { id: req.session.user.id, isAdminActive: !!isAdminActive(req.session.user) },
+      playerId: req.body.seigneurie_id, quantity: req.body.quantity });
+    res.json({ ok: true });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    handleError(res, error);
+  }
+});
+
 app.post('/api/seigneurie/soldats_idh', async (req, res) => {
   if (!req.session.user) return res.status(401).json({ error: 'Non autorisé.' });
   try {
@@ -2624,7 +2642,20 @@ app.post('/api/seigneurie/advance_update', async (req, res) => {
     handleError(res, error);
   }
 });
-app.post('/api/admin/seigneurie_update', requireAdmin, (req,res) => {
+app.post('/api/admin/seigneurie_update', requireAdmin, async (req,res) => {
+  if (req.body.inventaire && Object.prototype.hasOwnProperty.call(req.body.inventaire, 'hommes_darmes')) {
+    if (Object.keys(req.body.inventaire).length !== 1 || Object.keys(req.body).some(key => !['id','inventaire','expected'].includes(key))) {
+      return res.status(400).json({ error: 'Corrigez les hommes d’armes séparément.' });
+    }
+    try {
+      await military.correctSoldiers(DATABASE_PATH, { ...req.session.user, isAdminActive: true },
+        req.body.id, req.body.expected, req.body.inventaire.hommes_darmes);
+      return res.json({ ok: true });
+    } catch (error) {
+      if (error.status) return res.status(error.status).json({ error: error.message });
+      return handleError(res, error);
+    }
+  }
   if (req.body.inventaire && Object.prototype.hasOwnProperty.call(req.body.inventaire, 'domiciliations')) return res.status(400).json({ error: 'Utilisez la correction dédiée des domiciliations.' });
   const { id, population, esclaves, religion_id, culture_id, inventaire, buildings, infrastructures } = req.body;
   db.get('SELECT * FROM seigneuries WHERE id=?', [id], (err, seigRow) => {
@@ -2651,7 +2682,10 @@ app.post('/api/admin/seigneurie_update', requireAdmin, (req,res) => {
         if(infrastructures){
           const curr = safeParse(seigRow.infrastructures, {});
           for(const [iid, val] of Object.entries(infrastructures)){
-            const entry = curr[iid] || {};
+            const entry = typeof curr[iid] === 'object' ? curr[iid] : {};
+            if (!Number.isSafeInteger(val) || val < (entry.broken || 0)) {
+              return res.status(400).json({ error: 'Le total construit doit inclure les exemplaires brisés.' });
+            }
             entry.built = val;
             curr[iid] = entry;
           }
@@ -2873,7 +2907,7 @@ infraPropsRouter.use((req,res,next)=>{
   if(['POST','PUT','DELETE'].includes(req.method)) return requireAdmin(req,res,next);
   next();
 });
-app.use('/api/infrastructure_properties', validateCatalogEffects('infrastructure'), validateConstructionType('infrastructure_properties'), (req, res, next) => {
+app.use('/api/infrastructure_properties', validateCatalogEffects('infrastructure'), validateConstructionType('infrastructure_properties'), async (req, res, next) => {
   if (!['POST', 'PUT'].includes(req.method)) return next();
   if (!isAdminActive(req.session.user)) return res.status(403).json({ error: 'Accès interdit' });
   if (req.body.player_type === 'pirate') {
@@ -2882,6 +2916,21 @@ app.use('/api/infrastructure_properties', validateCatalogEffects('infrastructure
     }
   } else if (req.body.pirate_site) {
     return res.status(400).json({ error: 'Ce lieu est réservé aux infrastructures pirates.' });
+  }
+  try {
+    const id = req.path.split('/')[1];
+    const prior = id ? await getSql(db, 'SELECT * FROM infrastructure_properties WHERE id=?', [id]) : {};
+    const definition = { ...prior, ...req.body };
+    const rule = lifecycle.settings(definition);
+    if (rule.transform && repairRatio(definition) !== null) return res.status(400).json({ error: 'Une transformation ne peut pas être brisable.' });
+    if (repairRatio(prior) !== null && repairRatio(definition) === null) {
+      const broken = await getSql(db, `SELECT 1 FROM players, json_each(players.infrastructures) i
+        WHERE i.key=? AND json_extract(i.value,'$.broken')>0 LIMIT 1`, [String(id)]);
+      if (broken) return res.status(409).json({ error: 'Des exemplaires brisés restent à réparer ou à démolir.' });
+    }
+    await lifecycle.validate(db, rule, id, req.body.player_type);
+  } catch (error) {
+    return res.status(error.status || 400).json({ error: error.status ? error.message : 'Restrictions invalides.' });
   }
   const value = req.body.revolt_destructible;
   if (value === undefined) {
@@ -2926,7 +2975,7 @@ function getSpellEffectContext(seigneurie, callback) {
     (properties || []).forEach(property => {
       const entry = infrastructures[property.id] || infrastructures[String(property.id)] || 0;
       const count = property.is_building ? (buildings[property.id]?.active || 0)
-        : typeof entry === 'object' ? (entry.built || 0) : entry;
+        : operationalCount(entry);
       if (!count) return;
       safeParse(property.effects, []).forEach(definition => {
         applySpellModifier(effectCtx, definition, count, property.label || property.type);
@@ -3192,11 +3241,11 @@ app.get('/api/admin_change_logs', requireAdmin, (req, res) => {
 function computeCapacities(db, infrastructures, cb){
   db.all('SELECT id, effects, type, label FROM infrastructure_properties', [], (err, rows) => {
     if (err) return cb(err);
-    const capacities = { vivres: 500, points_magique: 2000, hommes_darmes: 0, chevaux: 0, trebuchets: 0 };
+    const capacities = { vivres: 500, points_magique: 2000, hommes_darmes: militaryRules.capacity, chevaux: 0, trebuchets: 0 };
     const effectCtx = { capacity: capacities };
     (rows || []).forEach(ip => {
       const entry = infrastructures[ip.id] || infrastructures[String(ip.id)] || 0;
-      const count = typeof entry === 'object' ? (entry.built || 0) : entry;
+      const count = operationalCount(entry);
       if (!count) return;
       const effects = safeParse(ip.effects, []);
       effects.forEach(def => {
@@ -3253,7 +3302,7 @@ function checkTagRestrictions(db, buildings, infrastructures, tagConds, cb) {
           const tagMap = iTags[iid] || iTags[String(iid)] || {};
           const amt = tagMap[tagId];
           if (amt) {
-            const builtCount = typeof entry === 'object' ? (entry.built || 0) : entry;
+            const builtCount = operationalCount(entry);
             count += builtCount * amt;
           }
         }
@@ -3317,7 +3366,7 @@ function canConstruct(db, srow, id, qty, cb){
           const requirements = buildingRequirements(bprops, infrastructureProperties || []);
           for (const [iid, required] of Object.entries(requirements.infrastructures)) {
             const entry = infrastructures[iid];
-            const built = typeof entry === 'object' ? Number(entry?.built) || 0 : Number(entry) || 0;
+            const built = operationalCount(entry);
             if (built < required) {
               const error = new Error('Un port est requis pour construire un bateau en haute mer.');
               error.status = 400;
@@ -3352,7 +3401,7 @@ function canConstruct(db, srow, id, qty, cb){
       if (infraReq.infrastructures) {
         for (const [iid, count] of Object.entries(infraReq.infrastructures)) {
           const entry = infrastructures[iid] || infrastructures[String(iid)] || 0;
-          const builtCount = typeof entry === 'object' ? (entry.built || 0) : entry;
+          const builtCount = operationalCount(entry);
           if (builtCount < count) return cb(new Error('Restriction non satisfaite'));
         }
       }
@@ -3393,7 +3442,7 @@ function canConstruct(db, srow, id, qty, cb){
   });
 }
 
-function canConstructInfra(db, srow, id, qty, cb){
+function canConstructInfra(db, srow, id, qty, cb, mode){
   db.get('SELECT * FROM infrastructure_properties WHERE id=?', [id], (err, iprop) => {
     if(err) return cb(err);
     if(!iprop) return cb(new Error('Type inconnu'));
@@ -3402,7 +3451,13 @@ function canConstructInfra(db, srow, id, qty, cb){
       return cb(Object.assign(new Error('La construction sur un repaire ou un dépôt pirate n’est pas encore ouverte.'), { status: 400 }));
     }
     if(!srow.baronnie_id) return cb(new Error('Aucune baronnie associée'));
-    const costObj = safeParse(iprop.costs, {});
+    let costObj = safeParse(iprop.costs, {});
+    if (!costObj || typeof costObj !== 'object' || Array.isArray(costObj) ||
+        Object.values(costObj).some(value => !Number.isSafeInteger(Number(value) * qty) || Number(value) < 0)) {
+      return cb(Object.assign(new Error('Coût de construction invalide.'), { status: 400 }));
+    }
+    if (mode === 'repair') costObj = militaryRules.repairCosts(costObj, repairRatio(iprop));
+    if (mode === 'target') costObj = {};
     if (Number(costObj.points_croyance) > 0) {
       return cb(Object.assign(new Error('Le paiement en points de croyance n’est pas encore disponible.'), { status: 400 }));
     }
@@ -3429,7 +3484,7 @@ function canConstructInfra(db, srow, id, qty, cb){
       if(restrictions.infrastructures){
         for(const [iid, count] of Object.entries(restrictions.infrastructures)){
           const entry = infrastructures[iid] || infrastructures[String(iid)] || 0;
-          const builtCount = typeof entry === 'object' ? (entry.built || 0) : entry;
+          const builtCount = operationalCount(entry);
           if(builtCount < count) return cb(new Error('Restriction non satisfaite'));
         }
       }
@@ -3438,11 +3493,11 @@ function canConstructInfra(db, srow, id, qty, cb){
       }
       const finalize = () => {
         const entry = infrastructures[id] || infrastructures[String(id)] || 0;
-        const built = typeof entry === 'object' ? (entry.built || 0) : entry;
-        if (built + qty > constructionPopulationLimit(srow, iprop)) {
+        const built = Number(entry?.built ?? entry);
+        if (mode !== 'repair' && built + qty > constructionPopulationLimit(srow, iprop)) {
           return cb(Object.assign(new Error('Nombre de moines insuffisant pour construire un exemplaire supplémentaire.'), { status: 400 }));
         }
-        if(built + qty > max) return cb(new Error('Limite atteinte'));
+        if(mode !== 'repair' && built + qty > max) return cb(new Error('Limite atteinte'));
         db.get('SELECT * FROM inventaire WHERE id=?', [srow.inventaire_id], (err3, inv) => {
           if(err3) return cb(err3);
           if(!inv) return cb(new Error('Inventaire introuvable'));
@@ -3526,13 +3581,14 @@ app.post('/api/building', async (req, res) => {
         player: srow, inventory: inventoryBefore, buildings: srow.buildings, infrastructures: info.infrastructures,
         buildingProperties, infrastructureProperties, baronyProperties
       });
-      if (!employmentAllowed(currentProjection.employment.employed, projection.employment.employed, srow.population)) {
+      if (!employmentAllowed(currentProjection.employment.employed, projection.employment.employed + Number(info.costs.hommes_darmes || 0), srow.population)) {
         const error = new Error('Travailleurs insuffisants pour activer ce bâtiment.');
         error.status = 400;
         throw error;
       }
       await new Promise((resolve, reject) =>
         consumeResources(transactionDb, srow.id, info.costs, error => error ? reject(error) : resolve()));
+      await military.debitPopulation(transactionDb, srow.id, info.costs);
       await runSql(transactionDb, 'UPDATE players SET buildings=? WHERE id=?', [JSON.stringify(buildings), srow.id]);
       const inventaire = await getSql(transactionDb, 'SELECT * FROM inventaire WHERE id=?', [srow.inventaire_id]);
       return { buildings, inventaire };
@@ -3550,9 +3606,9 @@ app.post('/api/building', async (req, res) => {
 });
 app.post('/api/infrastructure', async (req, res) => {
   if (!req.session.user) return res.status(401).json({ error: 'Non autorisé' });
-  const infrastructureId = Number(req.body.id);
+  const requestedId = Number(req.body.id);
   const quantity = Number(req.body.quantity);
-  if (!Number.isSafeInteger(infrastructureId) || infrastructureId < 1 ||
+  if (!Number.isSafeInteger(requestedId) || requestedId < 1 ||
       !Number.isSafeInteger(quantity) || quantity < 1) {
     return res.status(400).json({ error: 'Infrastructure ou quantité invalide.' });
   }
@@ -3579,9 +3635,11 @@ app.post('/api/infrastructure', async (req, res) => {
         error.status = 404;
         throw error;
       }
-      const info = await new Promise((resolve, reject) =>
-        canConstructInfra(transactionDb, player, infrastructureId, quantity,
-          (error, value) => error ? reject(error) : resolve(value)));
+      const check = (state, id, mode) => new Promise((resolve, reject) =>
+        canConstructInfra(transactionDb, state, id, quantity,
+          (error, value) => error ? reject(error) : resolve(value), mode));
+      const { id: infrastructureId, info } = await lifecycle.prepare(transactionDb, player,
+        requestedId, quantity, req.body.action ?? 'build', check, infrastructureActions.removeCopy);
       const { inventoryBefore, buildingProperties, infrastructureProperties, baronyProperties } = info;
       const existing = info.infrastructures[infrastructureId] || 0;
       const previous = typeof existing === 'object' ? existing : { built: Number(existing) || 0 };
@@ -3595,7 +3653,10 @@ app.post('/api/infrastructure', async (req, res) => {
           ? remaining + (info.built > 0 ? 0 : perMonth)
           : remaining + perMonth * quantity;
       });
-      info.infrastructures[infrastructureId] = { ...previous, ...uses, built: info.built + quantity };
+      const repairing = req.body.action === 'repair';
+      info.infrastructures[infrastructureId] = repairing
+        ? { ...previous, broken: previous.broken - 1 }
+        : { ...previous, ...uses, built: info.built + quantity };
 
       if (!inventoryBefore) {
         const error = new Error('Inventaire introuvable.');
@@ -3614,16 +3675,17 @@ app.post('/api/infrastructure', async (req, res) => {
         player, inventory: inventoryBefore, buildings: player.buildings,
         infrastructures: player.infrastructures, buildingProperties, infrastructureProperties, baronyProperties
       });
-      if (!employmentAllowed(currentProjection.employment.employed, projection.employment.employed, player.population)) {
+      if (!employmentAllowed(currentProjection.employment.employed, projection.employment.employed + Number(info.costs.hommes_darmes || 0), player.population)) {
         const error = new Error('Travailleurs insuffisants pour construire cette infrastructure.');
         error.status = 400;
         throw error;
       }
       await new Promise((resolve, reject) =>
         consumeResources(transactionDb, player.id, info.costs, error => error ? reject(error) : resolve()));
+      await military.debitPopulation(transactionDb, player.id, info.costs);
       await runSql(transactionDb, 'UPDATE players SET infrastructures=? WHERE id=?',
         [JSON.stringify(info.infrastructures), player.id]);
-      const learnedSpells = (info.effects || []).some(effect => effect.type === 'university_magic')
+      const learnedSpells = !repairing && (info.effects || []).some(effect => effect.type === 'university_magic')
         ? await grantAdvancedSpells(transactionDb, player.id, quantity) : [];
       const inventaire = await getSql(transactionDb, 'SELECT * FROM inventaire WHERE id=?', [player.inventaire_id]);
       return { infrastructures: info.infrastructures, inventaire, learnedSpells };
@@ -3674,13 +3736,13 @@ app.post('/api/building/destroy', async (req, res) => {
 });
 async function runConstructionAction(req, res, action, building = false) {
   if (!req.session.user) return res.status(401).json({ error: 'Non autorisé.' });
-  const { destroyInfrastructure, assignInfrastructureWorkers, useInfrastructureProduction } = require('./services/infrastructureActionService');
+  const { destroyInfrastructure, assignInfrastructureWorkers, useInfrastructureProduction } = infrastructureActions;
   const actor = { id: req.session.user.id, isAdminActive: !!isAdminActive(req.session.user) };
   const body = req.body || {};
   const playerId = req.query.seigneurie_id || body.seigneurie_id;
   try {
     let result;
-    if (action === 'destroy') result = await destroyInfrastructure({ dbPath: DATABASE_PATH, actor, playerId, infrastructureId: body.id });
+    if (action === 'destroy' || action === 'break') result = await destroyInfrastructure({ dbPath: DATABASE_PATH, actor, playerId, infrastructureId: body.id, damage: action === 'break' });
     else if (action === 'assign_workers') result = await assignInfrastructureWorkers({
       dbPath: DATABASE_PATH, actor, playerId, infrastructureId: body.id, effectIndex: body.index, quantity: body.quantity, building
     });
@@ -3694,6 +3756,7 @@ async function runConstructionAction(req, res, action, building = false) {
   }
 }
 
+app.post('/api/infrastructure/break', (req, res) => runConstructionAction(req, res, 'break'));
 app.post('/api/infrastructure/destroy', (req, res) => runConstructionAction(req, res, 'destroy'));
 app.post('/api/infrastructure/instant_production', (req, res) => runConstructionAction(req, res, 'instant_production'));
 app.post('/api/infrastructure/assign_workers', (req, res) => runConstructionAction(req, res, 'assign_workers'));
@@ -4705,6 +4768,7 @@ async function startServerWhenSchemaReady(attempt = 0) {
     await withImmediateTransaction(DATABASE_PATH, async transactionDb => {
       await migrateCourtesans(transactionDb);
       await migrateHappinessRewards(transactionDb);
+      await lifecycle.migrate(transactionDb);
       const spellColumns = await allSql(transactionDb, 'PRAGMA table_info(spells)');
       if (!spellColumns.some(column => column.name === 'learning_costs')) {
         await runSql(transactionDb, 'ALTER TABLE spells ADD COLUMN learning_costs TEXT');

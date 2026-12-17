@@ -23,6 +23,7 @@
     ['spell_range', 'Portée des sorts', 'amount'],
     ['spell_max_per_month', 'Sorts max/mois', 'amount'],
     ['advanced_spell_max', 'Ancien réglage des sorts avancés', 'amount', { min: 1 }],
+    ['breakable', 'Brisable', 'repair_ratio', { contexts: ['infrastructure'], min: 0, max: 1, integer: false }],
     ['university_magic', 'Sort avancé aléatoire et apprentissage magique', null, { contexts: ['infrastructure'] }],
     ['land_transaction_max_per_month', 'Transactions terrestres max/mois', 'amount', { min: 0 }],
     ['naval_transaction_max_per_month', 'Transactions navales max/mois', 'amount', { min: 0 }],
@@ -42,6 +43,7 @@
     try { effects = typeof value === 'string' ? JSON.parse(value || '[]') : value; }
     catch (_) { throw new Error('Les effets doivent être une liste JSON valide.'); }
     if (!Array.isArray(effects)) throw new Error('Les effets doivent former une liste.');
+    if (effects.filter(e => e?.type === 'breakable').length > 1) throw new Error('Un seul effet Brisable est permis.');
     const recipes = new Set();
     const numeric = (value, label, min, integer = true) => {
       if (typeof value !== 'number' || !Number.isFinite(value) || (integer && !Number.isSafeInteger(value)) || (min != null && value < min)) {
@@ -59,6 +61,10 @@
       if (!available(effect.type, context)) throw new Error(`L’effet « ${definition.name} » n’est pas applicable à cette source.`);
       const result = { type: effect.type };
       const field = definition.field;
+      if (field === 'repair_ratio') {
+        result.repair_ratio = numeric(effect.repair_ratio, 'Ratio de réparation', 0, false);
+        if (result.repair_ratio > 1) throw new Error('Le ratio de réparation doit être compris entre 0 et 1.');
+      }
       if (['amount', 'resource', 'building', 'infrastructure', 'tag', 'recipe', 'workers'].includes(field)) {
         result.amount = numeric(effect.amount, definition.name, definition.min, definition.integer);
         if (result.amount > definition.max) throw new Error(`Valeur maximale de « ${definition.name} » : ${definition.max}.`);

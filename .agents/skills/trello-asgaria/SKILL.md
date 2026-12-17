@@ -20,6 +20,12 @@ description: Use when asked to read, review, update, or comment on Asgaria cards
 - Pour enregistrer ou remplacer les accès, l’utilisateur exécute depuis la racine du dépôt : `powershell -NoProfile -File .\.agents\skills\trello-asgaria\scripts\Set-TrelloCredential.ps1`. Le script demande l’identifiant et le mot de passe avec saisie masquée et conserve uniquement la version chiffrée du mot de passe. Ne pas demander le mot de passe dans le chat ou en argument de commande.
 - Le stockage local ne garantit pas une session Trello connectée et n’est pas disponible automatiquement sur une autre machine ou dans une tâche cloud. Vérifier la session effective et les droits sur le tableau avant toute modification.
 
+## Commentaires de mise en œuvre
+
+- Pour chaque carte prise en charge, vérifier avant le passage en revue si la solution nécessite une explication. Si la direction était ouverte, si un arbitrage a été nécessaire ou si un réglage ou un comportement mérite d’être précisé, publier systématiquement un commentaire en français sur la carte concernée. Cette consigne permanente autorise ces commentaires sans nouvelle demande, sauf instruction contraire de l’utilisateur. Une simple consultation du tableau ne déclenche pas de publication.
+- Expliquer le choix retenu et ses conséquences pour le joueur. Pour un réglage, reprendre les libellés exacts de l’interface, le chemin dans l’administration, les champs, les valeurs utiles et leur unité. Distinguer notamment les effets des prérequis. Donner un exemple de vérification et le résultat attendu. Citer la règle ou la documentation pertinente selon la procédure ci-dessous.
+- Relire les commentaires existants et compléter uniquement les informations manquantes ou devenues inexactes, y compris si la solution change après le passage en revue. Vérifier la publication sur la bonne carte. Si elle échoue, signaler le blocage. Ne pas ajouter de commentaire de pure forme.
+
 ## Passage en revue administrative
 
 - Lorsqu’une carte « En cours » est prise en charge, terminer le travail demandé, effectuer sa propre revue et exécuter les vérifications applicables. Corriger les problèmes relevés avant de considérer le travail comme prêt.
@@ -30,7 +36,7 @@ description: Use when asked to read, review, update, or comment on Asgaria cards
 
 1. Read the card description, attachments, and existing discussion. For every rule uncertainty, consult the Asgaria rulebook first. Use the edition named in the card or confirmed for the project. The repository's `Documentation/ETUDE_CAS_JEU_VIRTUEL_1026.md` identifies *Jeu Virtuel d’Asgaria, version 1026 - 1.0* and maps subjects to printed PDF pages. Use it to locate the original passages and check the rulebook itself before treating a rule as confirmed.
 2. If the rulebook leaves a gap, check the relevant project documentation and code, and any decisions already recorded on the card. Distinguish the written rule, an explicit change agreed for the platform, and current implementation. If sources conflict and no recorded decision resolves it, explain the conflict and ask which rule applies.
-3. When the task authorizes comments, post the useful clarifications on the corresponding card in French. State the answer and cite the book edition and printed page or section, or cite the other source that resolved it. Avoid duplicating answers or questions already on the card.
+3. Apply the standing instruction in « Commentaires de mise en œuvre » for implementation work. For other tasks, post clarifications only when authorized. Cite the book edition and printed page or section, or the source that resolved the issue. Avoid duplicate answers and questions.
 4. Ask only the specific questions that remain after those checks. If the rulebook could not be accessed, say so rather than claiming it is silent. Verify each new comment on the intended card before reporting it as posted.
 
 

@@ -52,7 +52,7 @@ async function getCurrentSpellContext(database, source) {
   const properties = await allSql(database, 'SELECT id, effects FROM infrastructure_properties ORDER BY id');
   for (const property of properties || []) {
     const entry = infrastructures[property.id] || infrastructures[String(property.id)] || 0;
-    const count = Number(typeof entry === 'object' ? entry.built || 0 : entry) || 0;
+    const count = require('../src/gameRules').operationalCount(entry);
     if (!count) continue;
     for (const definition of parseJson(property.effects, [], 'Effets d’infrastructure')) {
       if (definition.type === 'university_magic') context.canLearn = true;
@@ -83,6 +83,7 @@ async function debitResource(database, seigneurieId, inventoryId, resource, amou
   if (!result.changes) {
     throw spellError(400, 'insufficient_resources', `Ressources insuffisantes : ${resource}.`);
   }
+  if (resource === 'hommes_darmes') await require('./militaryService').debitPopulation(database, seigneurieId, { [resource]: amount });
   await runSql(database,
     'INSERT INTO transactions (seigneurie_id, resource, amount) VALUES (?,?,?)',
     [seigneurieId, resource, -amount]);

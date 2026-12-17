@@ -161,6 +161,7 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
         overflow[resource] = (overflow[resource] || 0) + value - cap;
         value = cap;
       }
+      if (resource === 'hommes_darmes') population = Math.max(0, population - Math.max(0, state[resource] - value));
       state[resource] = value;
     }
     if (Object.keys(overflow).length) {
@@ -213,6 +214,7 @@ async function advanceSeigneurieUpdate({ dbPath, actor, playerId, expectedUpdate
       if (capacity < projection.capacities[resource] && Number(state[resource]) > capacity) {
         revoltOverflow[resource] = state[resource] - capacity;
         overflow[resource] = (overflow[resource] || 0) + revoltOverflow[resource];
+        if (resource === 'hommes_darmes') population = Math.max(0, population - revoltOverflow[resource]);
         state[resource] = capacity;
       }
     });

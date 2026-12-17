@@ -2617,3 +2617,25 @@ th.multi-col {
 .domiciliation-recruitment input { width: 7rem; padding: .45rem; }
 
 .effect-editor-error { color: #a32222; margin: .6rem 0; font-size: .9rem; }
+
+#recruitment {
+  max-width: 38rem;
+  margin: 1.25rem 0;
+  padding: 1rem;
+  background: white;
+  border: 1px solid #cbd5e1;
+  border-radius: .5rem;
+}
+#recruitment h2 { margin: 0; font-size: 1.2rem; }
+#recruitment .recruit-quantity { display: flex; gap: .75rem; flex-wrap: wrap; align-items: end; }
+#recruitment .control-btn { min-height: 2.3rem; padding-inline: .9rem; }
+#recruitment [role=alert]:empty { display: none; }
+.infra-broken { color: #963c10; font-weight: bold; white-space: nowrap; }
+.infra-repair { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block: .25rem; }
+.infra-repair > span { white-space: normal; }
+.infra-repair .tooltip { white-space: nowrap; }
+.infra-break-btn { margin-block: .25rem; }
+@media (max-width: 480px) {
+  #ostMilitaryResourcesTable :is(th,td) { padding-inline: .28rem; font-size: .82rem; }
+  #ostMilitaryResourcesTable input { max-width: 4rem; }
+}

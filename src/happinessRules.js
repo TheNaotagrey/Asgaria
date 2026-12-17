@@ -1,7 +1,7 @@
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./effectSources'));
-  else root.HappinessRules = factory(root.EffectSources);
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (EffectSources) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./effectSources'), require('./gameRules'));
+  else root.HappinessRules = factory(root.EffectSources, root.GameRules);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (EffectSources, GameRules) {
   const festivalValues = { vivres: 1, rhum: 35, or_: 100, fourrure: 1250, huile: 1250, epices: 1250 };
   const stolenResources = ['or_', 'pierre', 'fer', 'lingot_or', 'antidote', 'armureries', 'rhum', 'grague', 'vivres',
     'fourrure', 'ivoire', 'soie', 'huile', 'teinture', 'epices', 'sel', 'perle', 'encens', 'vin', 'pierre_precieuse'];
@@ -27,7 +27,7 @@
     };
     infrastructureProperties.forEach(property => {
       const entry = infra[property.id];
-      const count = number(typeof entry === 'object' && entry ? entry.built : entry);
+      const count = GameRules.operationalCount(entry);
       if (count) effects(property.effects, count, property.label || property.type);
     });
     const buildingEntries = object(buildings === undefined ? player.buildings : buildings);
@@ -72,7 +72,7 @@
     return properties.filter(property => {
       if (property.revolt_destructible !== undefined && Number(property.revolt_destructible) !== 1) return false;
       const entry = infra[property.id];
-      if (!number(typeof entry === 'object' && entry ? entry.built : entry)) return false;
+      if (!GameRules.operationalCount(entry)) return false;
       const label = normalized(property.label);
       const type = normalized(property.type);
       if (risk.target === 'granary') return label === 'grenier' || type === 'granary';
@@ -104,7 +104,7 @@
       const eligible = candidates(infrastructures, properties, risk);
       if (!eligible.length) break;
       // Draw among existing copies, without replacement, rather than among property types.
-      const copies = eligible.map(p => { const e = infrastructures[p.id]; return number(typeof e === 'object' ? e.built : e); });
+      const copies = eligible.map(p => { const e = infrastructures[p.id]; return GameRules.operationalCount(e); });
       let draw = Math.floor(random() * copies.reduce((a, b) => a + b, 0));
       let index = 0;
       while (draw >= copies[index]) draw -= copies[index++];
@@ -117,7 +117,7 @@
         if (Array.isArray(definitions)) definitions.forEach((effect, effectIndex) => {
           if (effect.type === 'variable_workers') {
             const key = `effect_${effectIndex}_workers`;
-            updated[key] = Math.min(number(updated[key]), number(effect.max_workers) * built);
+            updated[key] = Math.min(number(updated[key]), number(effect.max_workers) * GameRules.operationalCount(updated));
           }
         });
         infrastructures[property.id] = updated;
@@ -135,7 +135,8 @@
       state[resource] = Math.max(0, number(state[resource]) + delta);
       if (typeof projection.capacities[resource] === 'number') state[resource] = Math.min(state[resource], projection.capacities[resource]);
     });
-    const population = Math.max(0, number(player.population) - deaths);
+    const soldiersLost = Math.max(0, number(inventory.hommes_darmes) - number(state.hommes_darmes));
+    const population = Math.max(0, number(player.population) - deaths - soldiersLost);
     const happiness = calculateIDH({ player: { ...player, population }, inventory: state, buildings, buildingProperties, infrastructures,
       infrastructureProperties, lord, barony, baronyProperties, festivalBonus, courtesanBonus, famineDeaths: deaths });
     const risk = revoltRisk(happiness.idh, player);

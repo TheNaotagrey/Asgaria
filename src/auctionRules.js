@@ -1,8 +1,9 @@
 (function(root, factory) {
-  const rules = factory(typeof module === 'object' && module.exports ? require('./effectCatalog') : root.EffectCatalog);
+  const rules = factory(typeof module === 'object' && module.exports ? require('./effectCatalog') : root.EffectCatalog,
+    typeof module === 'object' && module.exports ? require('./gameRules') : root.GameRules);
   if (typeof module === 'object' && module.exports) module.exports = rules;
   else root.AuctionRules = rules;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function(EffectCatalog) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function(EffectCatalog, GameRules) {
   const resources = {
     domiciliations: 'Domiciliations', filles_de_joie: 'Filles de joie',
     or_: 'Or', pierre: 'Pierre', fer: 'Fer', lingot_or: 'Lingots d’or', antidote: 'Antidotes',
@@ -34,7 +35,7 @@
     ]) {
       for (const property of properties) {
         const entry = entries[property.id] || 0;
-        const count = Number(kind === 'building' ? entry.active || 0 : typeof entry === 'object' ? entry.built || 0 : entry);
+        const count = Number(kind === 'building' ? entry.active || 0 : GameRules.operationalCount(entry));
         if (!Number.isSafeInteger(count) || count <= 0) continue;
         for (const effect of validateEffects(property.effects)) {
           if (effect.type === 'unlock_page' && effect.page === 'hotel_des_ventes') unlocked = true;

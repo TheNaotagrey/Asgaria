@@ -1,6 +1,6 @@
 const EffectSources = require('../src/effectSources');
 const { effectiveProperties } = require('./playerEffectService');
-const { instantProductionState, lifetimeProductionState } = require('../src/gameRules');
+const { operationalCount, repairRatio, instantProductionState, lifetimeProductionState } = require('../src/gameRules');
 const { isBuildingAvailable } = require('../src/playerTypes');
 const { inventaireFields } = require('../transactions');
 const { calculateProjection } = require('../src/seigneurieProjection');
@@ -77,48 +77,25 @@ function employmentResult(player, inventory, buildings, infrastructures, props) 
     baronyProperties: props.baronyProperties });
 }
 
-async function destroyInfrastructure({ dbPath, actor, playerId, infrastructureId }) {
+async function destroyInfrastructure({ dbPath, actor, playerId, infrastructureId, damage = false }) {
   const id = integer(infrastructureId, 'Infrastructure');
   return withImmediateTransaction(dbPath, async database => {
     const player = await loadPlayer(database, actor, playerId);
     const infrastructures = parseObject(player.infrastructures, 'État des infrastructures');
-    const existing = currentInfrastructure(infrastructures, id);
-    if (!Number.isSafeInteger(existing.built) || existing.built < 1) throw actionError('Aucune infrastructure à détruire.');
     const property = await getSql(database, 'SELECT * FROM infrastructure_properties WHERE id=?', [id]);
     if (!property) throw actionError('Infrastructure introuvable.');
-    const effects = effectsFor(property);
-    const nextBuilt = existing.built - 1;
-    const updated = { ...existing, built: nextBuilt };
-    effects.forEach((effect, index) => {
-      if (effect.type === 'instant_production') {
-        const perMonth = effect.uses_per_month === undefined || effect.uses_per_month === null || effect.uses_per_month === ''
-          ? 0 : Number(effect.uses_per_month);
-        if (!Number.isSafeInteger(perMonth) || perMonth < 0) throw actionError('Limite d’utilisations de l’effet invalide.');
-        if (perMonth > 0) {
-          const key = `effect_${index}_remaining`;
-          if (effect.per_building === false) {
-            if (!nextBuilt) delete updated[key];
-          } else {
-            const remaining = numberOrZero(existing[key]) - perMonth;
-            if (remaining > 0) updated[key] = remaining;
-            else delete updated[key];
-          }
-        }
-      }
-      if (effect.type === 'variable_workers') {
-        const key = `effect_${index}_workers`;
-        const maxWorkers = Number(effect.max_workers);
-        if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 0 || !Number.isSafeInteger(maxWorkers * nextBuilt)) {
-          throw actionError('Limite de travailleurs de l’infrastructure invalide.');
-        }
-        const assigned = Math.max(0, Math.min(numberOrZero(existing[key]), maxWorkers * nextBuilt));
-        if (assigned) updated[key] = assigned;
-        else delete updated[key];
-      }
-    });
-    if (nextBuilt) infrastructures[id] = updated;
-    else if (updated.production_choices) infrastructures[id] = { built: 0, production_choices: updated.production_choices };
-    else delete infrastructures[id];
+    let nextBuilt;
+    if (damage) {
+      if (!actor.isAdminActive) throw actionError('Seule l’administration peut enregistrer un sinistre.', 403);
+      if (!isBuildingAvailable(property, player.type)) throw actionError('Infrastructure incompatible.');
+      breakCopy(infrastructures, id, property);
+      nextBuilt = infrastructures[id].built;
+      await require('./changeLogService').logAdminChange(database, { table: 'seigneuries', action: 'update',
+        key: String(player.id), before: { infrastructures: player.infrastructures },
+        after: { infrastructures: JSON.stringify(infrastructures) }, user: actor, strict: true });
+    } else {
+      nextBuilt = removeCopy(infrastructures, id, property, 'Aucune infrastructure à détruire.', true);
+    }
     const { inventory, ...props } = await loadContext(database, player);
     const currentEmployment = employmentResult(player, inventory, parseObject(player.buildings, 'État des bâtiments'), player.infrastructures, props);
     const projection = employmentResult(player, inventory, parseObject(player.buildings, 'État des bâtiments'), infrastructures, props);
@@ -135,7 +112,7 @@ async function loadActionConstruction(database, player, id, building) {
   const properties = building ? 'building_properties' : 'infrastructure_properties';
   const constructions = parseObject(player[field] || '{}', 'État des constructions');
   const entry = currentInfrastructure(constructions, id);
-  const count = building ? Number(entry.active) : entry.built;
+  const count = building ? Number(entry.active) : operationalCount(entry);
   if (!Number.isSafeInteger(count) || count < 1 || count > entry.built) {
     throw actionError(building ? 'Ce bâtiment doit être actif.' : "Cette infrastructure n’est pas construite.");
   }
@@ -223,15 +200,17 @@ async function useInfrastructureProduction({ dbPath, actor, playerId, infrastruc
       if (numberOrZero(inventory[resource]) < cost) throw actionError(`Ressources insuffisantes : ${resource}.`);
     }
     const produced = productionPerUse * amount;
+    await require('./militaryService').debitPopulation(database, player.id, costs);
     const inventoryAfter = { ...inventory };
     for (const [resource, cost] of Object.entries(costs)) inventoryAfter[resource] = numberOrZero(inventoryAfter[resource]) - cost;
     inventoryAfter[effect.resource] = numberOrZero(inventoryAfter[effect.resource]) + produced;
     const projection = employmentResult(player, inventoryAfter, player.buildings, player.infrastructures, props);
     const currentEmployment = employmentResult(player, inventory, player.buildings, player.infrastructures, props);
-    if (!employmentAllowed(currentEmployment.employment.employed, projection.employment.employed, player.population)) {
+    if (!employmentAllowed(currentEmployment.employment.employed, projection.employment.employed + (costs.hommes_darmes || 0), player.population)) {
       throw actionError('Population insuffisante pour cette production.');
     }
     if (effect.resource === 'hommes_darmes') {
+      if (inventoryAfter.hommes_darmes > projection.capacities.hommes_darmes) throw actionError('Capacité des hommes d’armes insuffisante.');
       if (numberOrZero(inventoryAfter.hommes_darmes) > Number(player.population || 0)) throw actionError('Population insuffisante pour cette production.');
       if (projection.employment.employed + projection.employment.slaves > Number(player.population || 0)) {
         throw actionError('Travailleurs insuffisants après cette production.');
@@ -264,4 +243,60 @@ async function useInfrastructureProduction({ dbPath, actor, playerId, infrastruc
   });
 }
 
-module.exports = { destroyInfrastructure, assignInfrastructureWorkers, useInfrastructureProduction };
+// L’appelant écrit la possession dans la transaction de l’événement (administration, guerre…).
+function breakCopy(infrastructures, id, property) {
+  if (repairRatio(property) === null) throw actionError('Cette infrastructure n’est pas brisable.');
+  const entry = currentInfrastructure(infrastructures, id);
+  if (!operationalCount(entry)) throw actionError('Aucun exemplaire intact à briser.');
+  entry.broken = (entry.broken || 0) + 1;
+  // Conserver les utilisations déjà dépensées, y compris après réparation.
+  effectsFor(property).forEach((effect, index) => {
+    if (effect.type !== 'variable_workers') return;
+    const key = `effect_${index}_workers`;
+    entry[key] = Math.min(numberOrZero(entry[key]), Number(effect.max_workers) * operationalCount(entry));
+  });
+  infrastructures[id] = entry;
+}
+
+function removeCopy(infrastructures, id, property, missing = 'Infrastructure intacte à transformer absente.', demolish = false) {
+  const existing = currentInfrastructure(infrastructures, id);
+  if (!Number.isSafeInteger(existing.built) || existing.built < 1) throw actionError(missing);
+  if (demolish && existing.broken > 0) existing.broken -= 1;
+  else if (!operationalCount(existing)) throw actionError(missing);
+  const effects = effectsFor(property);
+  const nextBuilt = existing.built - 1;
+  const updated = { ...existing, built: nextBuilt };
+  effects.forEach((effect, index) => {
+    if (effect.type === 'instant_production') {
+      const perMonth = effect.uses_per_month === undefined || effect.uses_per_month === null || effect.uses_per_month === ''
+        ? 0 : Number(effect.uses_per_month);
+      if (!Number.isSafeInteger(perMonth) || perMonth < 0) throw actionError('Limite d’utilisations de l’effet invalide.');
+      if (perMonth > 0) {
+        const key = `effect_${index}_remaining`;
+        if (effect.per_building === false) {
+          if (!nextBuilt) delete updated[key];
+        } else {
+          const remaining = numberOrZero(existing[key]) - perMonth;
+          if (remaining > 0) updated[key] = remaining;
+          else delete updated[key];
+        }
+      }
+    }
+    if (effect.type === 'variable_workers') {
+      const key = `effect_${index}_workers`;
+      const maxWorkers = Number(effect.max_workers);
+      if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 0 || !Number.isSafeInteger(maxWorkers * operationalCount(updated))) {
+        throw actionError('Limite de travailleurs de l’infrastructure invalide.');
+      }
+      const assigned = Math.max(0, Math.min(numberOrZero(existing[key]), maxWorkers * operationalCount(updated)));
+      if (assigned) updated[key] = assigned;
+      else delete updated[key];
+    }
+  });
+  if (nextBuilt) infrastructures[id] = updated;
+  else if (updated.production_choices) infrastructures[id] = { built: 0, production_choices: updated.production_choices };
+  else delete infrastructures[id];
+  return nextBuilt;
+}
+
+module.exports = { breakCopy, removeCopy, destroyInfrastructure, assignInfrastructureWorkers, useInfrastructureProduction };
